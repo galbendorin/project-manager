@@ -296,32 +296,39 @@ const stripFormatLiterals = (formatCode = '') => {
   return cleaned;
 };
 
-const formatPercentCell = (value, formatCode) => {
+const formatNumericCellForText = (value, formatCode) => {
   if (typeof value !== 'number' || !Number.isFinite(value) || typeof formatCode !== 'string') {
     return null;
   }
   const stripped = stripFormatLiterals(formatCode);
-  if (!stripped.includes('%')) {
-    return null;
-  }
-
   const sections = stripped.split(';');
-  const rawSection = value < 0 && sections[1]?.includes('%') ? sections[1] : sections[0];
-  const section = rawSection.includes('%') ? rawSection : stripped;
-  const pct = value * 100;
-  const decimalMatch = /\.([0#?]+)/.exec(section);
+  const picked = value < 0 && sections[1] ? sections[1] : sections[0];
 
-  if (decimalMatch) {
-    const decimals = Math.min(10, decimalMatch[1].length);
-    const rounded = Number(pct.toFixed(decimals));
-    const normalized = Object.is(rounded, -0) ? 0 : rounded;
-    return decimalMatch[1].includes('0')
-      ? `${normalized.toFixed(decimals)}%`
-      : `${String(normalized)}%`;
+  if (stripped.includes('%')) {
+    const section = picked.includes('%') ? picked : stripped;
+    const pct = value * 100;
+    const decimalMatch = /\.([0#?]+)/.exec(section);
+
+    if (decimalMatch) {
+      const decimals = Math.min(10, decimalMatch[1].length);
+      const rounded = Number(pct.toFixed(decimals));
+      const normalized = Object.is(rounded, -0) ? 0 : rounded;
+      return decimalMatch[1].includes('0')
+        ? `${normalized.toFixed(decimals)}%`
+        : `${String(normalized)}%`;
+    }
+
+    const rounded = Math.round(pct);
+    return `${Object.is(rounded, -0) ? 0 : rounded}%`;
   }
 
-  const rounded = Math.round(pct);
-  return `${Object.is(rounded, -0) ? 0 : rounded}%`;
+  const zeroPadSection = picked.replace(/^-/, '').trim();
+  if (Number.isInteger(value) && /^0{2,}$/.test(zeroPadSection)) {
+    const padded = String(Math.abs(value)).padStart(zeroPadSection.length, '0');
+    return value < 0 ? `-${padded}` : padded;
+  }
+
+  return null;
 };
 
 const formatCellForSheetToJson = (cell, raw) => {
@@ -332,8 +339,8 @@ const formatCellForSheetToJson = (cell, raw) => {
       return cell.v instanceof Date ? cell.v.toISOString().slice(0, 10) : String(cell.v);
     }
     if (cell.t === 'n' && typeof cell.z === 'string') {
-      const percentText = formatPercentCell(cell.v, cell.z);
-      if (percentText !== null) return percentText;
+      const formatted = formatNumericCellForText(cell.v, cell.z);
+      if (formatted !== null) return formatted;
     }
     return String(cell.v);
   }
@@ -1260,8 +1267,81 @@ const parseXlsxArchive = (bytes, { cellDates = false } = {}) => {
   return wb;
 };
 
+const CSV_DELIMITERS = [',', ';', '\t', '|'];
+
+const detectCsvDelimiter = (text) => {
+  const sampleLines = [];
+  let currentCounts = new Map(CSV_DELIMITERS.map((d) => [d, 0]));
+  let hasLineChars = false;
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length && sampleLines.length < 10; i += 1) {
+    const ch = text[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      }
+      hasLineChars = true;
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+      hasLineChars = true;
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      if (hasLineChars) {
+        sampleLines.push(currentCounts);
+        currentCounts = new Map(CSV_DELIMITERS.map((d) => [d, 0]));
+        hasLineChars = false;
+      }
+    } else {
+      hasLineChars = true;
+      if (currentCounts.has(ch)) {
+        currentCounts.set(ch, currentCounts.get(ch) + 1);
+      }
+    }
+  }
+
+  if (hasLineChars && sampleLines.length < 10) {
+    sampleLines.push(currentCounts);
+  }
+
+  if (sampleLines.length === 0) return ',';
+
+  let bestDelimiter = ',';
+  let bestLines = 0;
+  let bestTotal = 0;
+
+  for (const candidate of CSV_DELIMITERS) {
+    let linesWithCandidate = 0;
+    let totalCount = 0;
+    for (const lineCounts of sampleLines) {
+      const count = lineCounts.get(candidate) || 0;
+      if (count > 0) linesWithCandidate += 1;
+      totalCount += count;
+    }
+    if (
+      linesWithCandidate > bestLines
+      || (linesWithCandidate === bestLines && totalCount > bestTotal)
+    ) {
+      bestDelimiter = candidate;
+      bestLines = linesWithCandidate;
+      bestTotal = totalCount;
+    }
+  }
+
+  return bestDelimiter;
+};
+
 const parseCsvRows = (rawText) => {
   const text = String(rawText ?? '').replace(/^\uFEFF/, '');
+  const delimiter = detectCsvDelimiter(text);
   const rows = [];
   let row = [];
   let field = '';
@@ -1286,7 +1366,7 @@ const parseCsvRows = (rawText) => {
 
     if (ch === '"' && field.length === 0) {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       row.push(field);
       field = '';
     } else if (ch === '\r') {

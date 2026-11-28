@@ -252,6 +252,55 @@ test('percentage formats (built-in 9/10 and custom) format raw:false strings cle
   assert.equal(wb.Sheets.Schedule.B2.z, '0%');
 });
 
+test('zero-padding numeric formats preserve leading zeros for phone/postcode fields', () => {
+  const zeroPadXlsx = buildExternalXlsx({
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="Comms" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <numFmts count="2">
+          <numFmt numFmtId="164" formatCode="00000000000"/>
+          <numFmt numFmtId="165" formatCode="00000"/>
+        </numFmts>
+        <cellXfs count="3">
+          <xf numFmtId="0"/>
+          <xf numFmtId="164" applyNumberFormat="1"/>
+          <xf numFmtId="165" applyNumberFormat="1"/>
+        </cellXfs>
+      </styleSheet>`,
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>Name</t></is></c>
+            <c r="B1" t="inlineStr"><is><t>Mobile</t></is></c>
+            <c r="C1" t="inlineStr"><is><t>ID</t></is></c>
+          </row>
+          <row r="2">
+            <c r="A2" t="inlineStr"><is><t>Alex</t></is></c>
+            <c r="B2" s="1"><v>7123456789</v></c>
+            <c r="C2" s="2"><v>42</v></c>
+          </row>
+        </sheetData>
+      </worksheet>`,
+  });
+
+  const wb = XLSX.read(zeroPadXlsx, { type: 'array', cellDates: true });
+  const textRows = XLSX.utils.sheet_to_json(wb.Sheets.Comms, { raw: false });
+  assert.deepEqual(textRows, [
+    { Name: 'Alex', Mobile: '07123456789', ID: '00042' },
+  ]);
+
+  const parsedComms = parseRegisterSheet(textRows, REGISTER_IMPORT_COLUMN_MAPS.comms);
+  assert.equal(parsedComms[0].mobile, '07123456789');
+});
+
 test('timesheet export shape works with aoa_to_sheet + sheet_add_json omitting header option', () => {
   const rows = buildTimesheetReportRows(
     [
@@ -469,7 +518,7 @@ test('OOXML reader parses sharedStrings (plain, rich-text, rPh skipped, entities
   assert.deepEqual(macRows, [{ Date: '1904-01-01' }]);
 });
 
-test('CSV reader supports BOM, quoted commas, escaped quotes, embedded newlines, and blank trailing rows', () => {
+test('CSV reader supports BOM, quoted commas, escaped quotes, embedded newlines, blank trailing rows, and semicolon/tab delimiters', () => {
   const csvText = '\uFEFFName,Notes,Status\r\n"Alpha, Phase 1","He said ""Ready""",Open\r\nBeta,"Line 1\nLine 2",Done\r\n\r\n';
   const csvBytes = new TextEncoder().encode(csvText);
 
@@ -480,6 +529,15 @@ test('CSV reader supports BOM, quoted commas, escaped quotes, embedded newlines,
     { Name: 'Alpha, Phase 1', Notes: 'He said "Ready"', Status: 'Open' },
     { Name: 'Beta', Notes: 'Line 1\nLine 2', Status: 'Done' },
   ]);
+
+  const semicolonCsv = 'ID;Name;Start;Duration\n1;"Kickoff, Phase 1";2026-03-01;5\n2;Build;2026-03-06;10\n';
+  const semicolonWb = XLSX.read(new TextEncoder().encode(semicolonCsv), { type: 'array', fileName: 'schedule.csv' });
+  const parsedSchedule = parseScheduleSheet(XLSX.utils.sheet_to_json(semicolonWb.Sheets.Sheet1, { raw: false }));
+  assert.equal(parsedSchedule.length, 2);
+  assert.equal(parsedSchedule[0].name, 'Kickoff, Phase 1');
+  assert.equal(parsedSchedule[0].start, '2026-03-01');
+  assert.equal(parsedSchedule[0].dur, 5);
+  assert.equal(parsedSchedule[1].name, 'Build');
 });
 
 test('security and error guards reject legacy .xls, NUL binaries, path traversal, oversized archives, and prototype pollution headers', () => {
