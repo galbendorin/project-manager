@@ -53,6 +53,7 @@ test('multi-sheet round-trip preserves special XML chars, whitespace, numbers, b
     {
       Title: '  & < > " \' leading/trailing  ',
       Multiline: 'Line 1\nLine 2\tTabbed',
+      LiteralOoxml: 'Task _x0041_ and _x000A_ and _x005F_x0041_',
       Control: 'Bad\u0000\u0007Char',
       Amount: 1234.56,
       Zero: 0,
@@ -75,6 +76,7 @@ test('multi-sheet round-trip preserves special XML chars, whitespace, numbers, b
   assert.equal(rawRows.length, 1);
   assert.equal(rawRows[0].Title, '  & < > " \' leading/trailing  ');
   assert.equal(rawRows[0].Multiline, 'Line 1\nLine 2\tTabbed');
+  assert.equal(rawRows[0].LiteralOoxml, 'Task _x0041_ and _x000A_ and _x005F_x0041_');
   assert.equal(rawRows[0].Control, 'BadChar');
   assert.equal(rawRows[0].Amount, 1234.56);
   assert.equal(rawRows[0].Zero, 0);

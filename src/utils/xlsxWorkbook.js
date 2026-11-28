@@ -125,6 +125,11 @@ const decodeXmlEntities = (value) => String(value ?? '').replace(
   }
 );
 
+const encodeOoxmlEscapes = (value) => String(value ?? '').replace(
+  /_(?=x[0-9A-Fa-f]{4}_)/g,
+  '_x005F_'
+);
+
 const decodeOoxmlEscapes = (value) => String(value ?? '').replace(
   /_x([0-9A-Fa-f]{4})_/g,
   (match, hex) => {
@@ -576,7 +581,7 @@ const serializeCellXml = (ref, cell, formatToStyleIndex) => {
     return `<c r="${ref}" t="b"${sAttr}><v>${cell.v ? 1 : 0}</v></c>`;
   }
 
-  const text = stripIllegalXmlChars(cell.v ?? '');
+  const text = encodeOoxmlEscapes(stripIllegalXmlChars(cell.v ?? ''));
   const preserveAttr = needsPreserveSpace(text) ? ' xml:space="preserve"' : '';
   return `<c r="${ref}" t="inlineStr"${sAttr}><is><t${preserveAttr}>${escapeXml(text)}</t></is></c>`;
 };
