@@ -516,9 +516,53 @@ test('OOXML reader parses sharedStrings (plain, rich-text, rPh skipped, entities
   const wb1904 = XLSX.read(xlsx1904, { type: 'array', cellDates: true });
   const macRows = XLSX.utils.sheet_to_json(wb1904.Sheets.MacDates, { raw: false });
   assert.deepEqual(macRows, [{ Date: '1904-01-01' }]);
+
+  const localizedDateXlsx = buildExternalXlsx({
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="LocalDates" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <cellXfs count="5">
+          <xf numFmtId="0"/>
+          <xf numFmtId="27" applyNumberFormat="1"/>
+          <xf numFmtId="30" applyNumberFormat="1"/>
+          <xf numFmtId="50" applyNumberFormat="1"/>
+          <xf numFmtId="57" applyNumberFormat="1"/>
+        </cellXfs>
+      </styleSheet>`,
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>D27</t></is></c>
+            <c r="B1" t="inlineStr"><is><t>D30</t></is></c>
+            <c r="C1" t="inlineStr"><is><t>D50</t></is></c>
+            <c r="D1" t="inlineStr"><is><t>D57</t></is></c>
+          </row>
+          <row r="2">
+            <c r="A2" s="1"><v>46082</v></c>
+            <c r="B2" s="2"><v>46082</v></c>
+            <c r="C2" s="3"><v>46082</v></c>
+            <c r="D2" s="4"><v>46082</v></c>
+          </row>
+        </sheetData>
+      </worksheet>`,
+  });
+
+  const localizedWb = XLSX.read(localizedDateXlsx, { type: 'array', cellDates: true });
+  const localizedRows = XLSX.utils.sheet_to_json(localizedWb.Sheets.LocalDates, { raw: false });
+  assert.deepEqual(localizedRows, [
+    { D27: '2026-03-01', D30: '2026-03-01', D50: '2026-03-01', D57: '2026-03-01' },
+  ]);
 });
 
-test('CSV reader supports BOM, quoted commas, escaped quotes, embedded newlines, blank trailing rows, and semicolon/tab delimiters', () => {
+test('CSV reader supports BOM, UTF-16LE/BE BOM, quoted commas, escaped quotes, embedded newlines, blank trailing rows, and semicolon/tab delimiters', () => {
   const csvText = '\uFEFFName,Notes,Status\r\n"Alpha, Phase 1","He said ""Ready""",Open\r\nBeta,"Line 1\nLine 2",Done\r\n\r\n';
   const csvBytes = new TextEncoder().encode(csvText);
 
@@ -538,6 +582,32 @@ test('CSV reader supports BOM, quoted commas, escaped quotes, embedded newlines,
   assert.equal(parsedSchedule[0].start, '2026-03-01');
   assert.equal(parsedSchedule[0].dur, 5);
   assert.equal(parsedSchedule[1].name, 'Build');
+
+  const encodeUtf16 = (str, littleEndian) => {
+    const out = new Uint8Array(2 + str.length * 2);
+    out[0] = littleEndian ? 0xff : 0xfe;
+    out[1] = littleEndian ? 0xfe : 0xff;
+    for (let i = 0; i < str.length; i += 1) {
+      const code = str.charCodeAt(i);
+      if (littleEndian) {
+        out[2 + i * 2] = code & 0xff;
+        out[2 + i * 2 + 1] = code >> 8;
+      } else {
+        out[2 + i * 2] = code >> 8;
+        out[2 + i * 2 + 1] = code & 0xff;
+      }
+    }
+    return out;
+  };
+
+  const utf16Sample = 'ID\tName\tStart\n1\tUnicode Plan\t2026-04-01\n';
+  const utf16LeWb = XLSX.read(encodeUtf16(utf16Sample, true), { type: 'array', fileName: 'unicode-le.csv' });
+  const utf16LeRows = XLSX.utils.sheet_to_json(utf16LeWb.Sheets.Sheet1, { raw: false });
+  assert.deepEqual(utf16LeRows, [{ ID: '1', Name: 'Unicode Plan', Start: '2026-04-01' }]);
+
+  const utf16BeWb = XLSX.read(encodeUtf16(utf16Sample, false), { type: 'array', fileName: 'unicode-be.csv' });
+  const utf16BeRows = XLSX.utils.sheet_to_json(utf16BeWb.Sheets.Sheet1, { raw: false });
+  assert.deepEqual(utf16BeRows, [{ ID: '1', Name: 'Unicode Plan', Start: '2026-04-01' }]);
 });
 
 test('security and error guards reject legacy .xls, NUL binaries, path traversal, oversized archives, and prototype pollution headers', () => {

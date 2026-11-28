@@ -6,7 +6,13 @@ const MAX_ENTRY_BYTES = 25 * 1024 * 1024;
 const MAX_TOTAL_UNZIPPED_BYTES = 50 * 1024 * 1024;
 const CELL_REF_PATTERN = /^([A-Za-z]+)([1-9][0-9]*)$/;
 const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const BUILTIN_DATE_NUMFMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
+const BUILTIN_DATE_NUMFMT_IDS = new Set([
+  14, 15, 16, 17, 18, 19, 20, 21, 22,
+  27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+  45, 46, 47,
+  50, 51, 52, 53, 54, 55, 56, 57, 58,
+  71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+]);
 const BUILTIN_PERCENT_FORMATS = new Map([
   [9, '0%'],
   [10, '0.00%'],
@@ -1425,6 +1431,37 @@ const toUint8Array = (data) => {
   throw new Error('Unsupported spreadsheet input type.');
 };
 
+const decodeUtf16BeFallback = (payload) => {
+  const evenLength = payload.byteLength - (payload.byteLength % 2);
+  const swapped = new Uint8Array(evenLength);
+  for (let i = 0; i < evenLength; i += 2) {
+    swapped[i] = payload[i + 1];
+    swapped[i + 1] = payload[i];
+  }
+  return new TextDecoder('utf-16le').decode(swapped);
+};
+
+const decodeTextSpreadsheetBytes = (bytes) => {
+  if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+
+  if (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const payload = bytes.subarray(2);
+    try {
+      return new TextDecoder('utf-16be').decode(payload);
+    } catch {
+      return decodeUtf16BeFallback(payload);
+    }
+  }
+
+  if (bytes.includes(0)) {
+    throw new Error('Unsupported binary spreadsheet format — please import .xlsx, .csv, or .json.');
+  }
+
+  return new TextDecoder('utf-8').decode(bytes);
+};
+
 export function read(data, opts = {}) {
   const fileName = String(opts?.fileName || '').trim().toLowerCase();
 
@@ -1451,11 +1488,7 @@ export function read(data, opts = {}) {
     throw createUnsupportedLegacyXlsError();
   }
 
-  if (bytes.includes(0)) {
-    throw new Error('Unsupported binary spreadsheet format — please import .xlsx, .csv, or .json.');
-  }
-
-  const csvText = new TextDecoder('utf-8').decode(bytes);
+  const csvText = decodeTextSpreadsheetBytes(bytes);
   const wb = book_new();
   book_append_sheet(wb, aoa_to_sheet(parseCsvRows(csvText)), 'Sheet1');
   return wb;
