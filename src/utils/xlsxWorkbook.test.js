@@ -608,6 +608,57 @@ test('OOXML reader parses sharedStrings (plain, rich-text, rPh skipped, entities
   assert.deepEqual(timeRows, [
     { 'Day/Time': '9:00', Clock12: '1:30 PM', CustomTime: '9:00', DateTime: '2026-03-01 9:00' },
   ]);
+
+  // Verify numeric rounding formats (built-in 1..4) and error cells (t="e") omitted from sheet_to_json
+  const numericAndErrorXlsx = buildExternalXlsx({
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="Schedule" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <cellXfs count="4">
+          <xf numFmtId="0"/>
+          <xf numFmtId="1" applyNumberFormat="1"/>
+          <xf numFmtId="2" applyNumberFormat="1"/>
+          <xf numFmtId="4" applyNumberFormat="1"/>
+        </cellXfs>
+      </styleSheet>`,
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>Name</t></is></c>
+            <c r="B1" t="inlineStr"><is><t>Duration</t></is></c>
+            <c r="C1" t="inlineStr"><is><t>Decimal</t></is></c>
+            <c r="D1" t="inlineStr"><is><t>Amount</t></is></c>
+          </row>
+          <row r="2">
+            <c r="A2" t="inlineStr"><is><t>Sprint</t></is></c>
+            <c r="B2" s="1"><v>4.8</v></c>
+            <c r="C2" s="2"><v>4.8</v></c>
+            <c r="D2" s="3"><v>3000</v></c>
+          </row>
+          <row r="3">
+            <c r="A3" t="e"><v>#DIV/0!</v></c>
+          </row>
+        </sheetData>
+      </worksheet>`,
+  });
+
+  const numWb = XLSX.read(numericAndErrorXlsx, { type: 'array', cellDates: true });
+  assert.deepEqual(numWb.Sheets.Schedule.A3, { t: 'e', v: '#DIV/0!' });
+  const numRows = XLSX.utils.sheet_to_json(numWb.Sheets.Schedule, { raw: false });
+  assert.deepEqual(numRows, [
+    { Name: 'Sprint', Duration: '5', Decimal: '4.80', Amount: '3,000.00' },
+  ]);
+  const parsedSched = parseScheduleSheet(numRows);
+  assert.equal(parsedSched.length, 1);
+  assert.equal(parsedSched[0].dur, 5);
 });
 
 test('CSV reader supports BOM, UTF-16LE/BE BOM, quoted commas, escaped quotes, embedded newlines, blank trailing rows, and semicolon/tab delimiters', () => {

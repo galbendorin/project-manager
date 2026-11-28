@@ -28,9 +28,17 @@ const BUILTIN_TIME_FORMATS = new Map([
   [46, '[h]:mm:ss'],
   [47, 'mm:ss.0'],
 ]);
-const BUILTIN_PERCENT_FORMATS = new Map([
+const BUILTIN_NUMERIC_FORMATS = new Map([
+  [1, '0'],
+  [2, '0.00'],
+  [3, '#,##0'],
+  [4, '#,##0.00'],
   [9, '0%'],
   [10, '0.00%'],
+  [37, '#,##0;(#,##0)'],
+  [38, '#,##0;[Red](#,##0)'],
+  [39, '#,##0.00;(#,##0.00)'],
+  [40, '#,##0.00;[Red](#,##0.00)'],
 ]);
 const WIN1252_EXTRA = {
   0x80: 0x20ac, 0x82: 0x201a, 0x83: 0x0192, 0x84: 0x201e,
@@ -447,7 +455,36 @@ const formatNumericCellForText = (value, formatCode) => {
     return formatTimeSerial(value, formatCode);
   }
 
-  return null;
+  const trimmedSection = picked.trim();
+  if (!trimmedSection || /^general$/i.test(trimmedSection) || trimmedSection === '@' || /e[+-]|\/[?#0]/i.test(trimmedSection)) {
+    return null;
+  }
+
+  const maskMatch = /[#,0.?]+/.exec(trimmedSection);
+  if (!maskMatch || !/[0#]/.test(maskMatch[0])) {
+    return null;
+  }
+
+  const [intMask = '', decMask = ''] = maskMatch[0].split('.');
+  const maxDecimals = Math.min(10, decMask.length);
+  const minDecimals = (decMask.match(/0/g) || []).length;
+  const minIntDigits = Math.max(1, (intMask.match(/0/g) || []).length);
+  const hasGrouping = intMask.includes(',');
+  const absFixed = Math.abs(value).toFixed(maxDecimals);
+  let [intDigits, decDigits = ''] = absFixed.split('.');
+  while (decDigits.length > minDecimals && decDigits.endsWith('0')) {
+    decDigits = decDigits.slice(0, -1);
+  }
+  intDigits = intDigits.padStart(minIntDigits, '0');
+  if (hasGrouping) {
+    intDigits = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  const core = decDigits ? `${intDigits}.${decDigits}` : intDigits;
+  const isZeroOutput = Number(`${intDigits.replace(/,/g, '')}.${decDigits || '0'}`) === 0;
+  if (value < 0 && !isZeroOutput) {
+    return picked.includes('(') && picked.includes(')') ? `(${core})` : `-${core}`;
+  }
+  return core;
 };
 
 const formatCellForSheetToJson = (cell, raw) => {
@@ -490,7 +527,7 @@ export function sheet_to_json(ws, { raw = true } = {}) {
   const headerRowIndex = sortedRows.find((r) => {
     const cells = rowMap.get(r);
     for (const cell of cells.values()) {
-      if (cell.v !== undefined && cell.v !== null && String(cell.v) !== '') {
+      if (cell.t !== 'e' && cell.v !== undefined && cell.v !== null && String(cell.v) !== '') {
         return true;
       }
     }
@@ -507,7 +544,7 @@ export function sheet_to_json(ws, { raw = true } = {}) {
 
   for (const c of sortedCols) {
     const rawCell = headerCells.get(c);
-    const rawText = rawCell && rawCell.v !== undefined && rawCell.v !== null
+    const rawText = rawCell && rawCell.t !== 'e' && rawCell.v !== undefined && rawCell.v !== null
       ? String(rawCell.v)
       : '';
 
@@ -543,7 +580,7 @@ export function sheet_to_json(ws, { raw = true } = {}) {
 
     for (const { c, header } of columns) {
       const cell = rowCells.get(c);
-      if (!cell || cell.v === undefined || cell.v === null) continue;
+      if (!cell || cell.t === 'e' || cell.v === undefined || cell.v === null) continue;
       const val = formatCellForSheetToJson(cell, raw);
       if (val !== '') {
         hasValue = true;
@@ -1096,7 +1133,7 @@ const parseStylesMeta = (xml) => {
         const applyFmt = attrs.applyNumberFormat !== '0';
         const customCode = customNumFmts.get(numFmtId);
         const resolvedCode = customCode
-          ?? BUILTIN_PERCENT_FORMATS.get(numFmtId)
+          ?? BUILTIN_NUMERIC_FORMATS.get(numFmtId)
           ?? BUILTIN_TIME_FORMATS.get(numFmtId)
           ?? BUILTIN_DATETIME_FORMATS.get(numFmtId);
         if (applyFmt && typeof resolvedCode === 'string' && resolvedCode) {
