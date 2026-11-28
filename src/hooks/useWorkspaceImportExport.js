@@ -59,7 +59,7 @@ export function useWorkspaceImportExport({
 
       const XLSX = await loadXLSX();
       const data = await file.arrayBuffer();
-      const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+      const workbook = XLSX.read(data, { type: 'array', cellDates: true, fileName: file?.name });
       const sheetNames = workbook.SheetNames;
 
       const scheduleSheet = findSheet(sheetNames, ['Schedule', 'Tasks', 'Gantt', 'Sheet1']) || sheetNames[0];
@@ -202,7 +202,10 @@ export function useWorkspaceImportExport({
       setTimeout(() => setImportStatus(null), 5000);
     } catch (err) {
       console.error('Import error:', err);
-      setImportStatus('Import failed — check file format');
+      const message = err?.code === 'UNSUPPORTED_LEGACY_XLS'
+        ? err.message
+        : 'Import failed — check file format';
+      setImportStatus(message);
       setTimeout(() => setImportStatus(null), 4000);
     }
   }, [addTodo, setImportStatus, setProjectData, setRegisters, setStatusReport, setTracker]);
