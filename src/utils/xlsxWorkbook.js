@@ -7,16 +7,40 @@ const MAX_TOTAL_UNZIPPED_BYTES = 50 * 1024 * 1024;
 const CELL_REF_PATTERN = /^([A-Za-z]+)([1-9][0-9]*)$/;
 const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BUILTIN_DATE_NUMFMT_IDS = new Set([
-  14, 15, 16, 17, 18, 19, 20, 21, 22,
-  27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
-  45, 46, 47,
-  50, 51, 52, 53, 54, 55, 56, 57, 58,
+  14, 15, 16, 17,
+  27, 28, 29, 30, 31, 34, 35, 36,
+  50, 51, 52, 53, 54, 57, 58,
   71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+]);
+const BUILTIN_DATETIME_FORMATS = new Map([
+  [22, 'm/d/yy h:mm'],
+  [55, 'yyyy/mm/dd hh:mm'],
+  [56, 'yyyy/mm/dd hh:mm'],
+]);
+const BUILTIN_TIME_FORMATS = new Map([
+  [18, 'h:mm AM/PM'],
+  [19, 'h:mm:ss AM/PM'],
+  [20, 'h:mm'],
+  [21, 'h:mm:ss'],
+  [32, 'h:mm'],
+  [33, 'h:mm:ss'],
+  [45, 'mm:ss'],
+  [46, '[h]:mm:ss'],
+  [47, 'mm:ss.0'],
 ]);
 const BUILTIN_PERCENT_FORMATS = new Map([
   [9, '0%'],
   [10, '0.00%'],
 ]);
+const WIN1252_EXTRA = {
+  0x80: 0x20ac, 0x82: 0x201a, 0x83: 0x0192, 0x84: 0x201e,
+  0x85: 0x2026, 0x86: 0x2020, 0x87: 0x2021, 0x88: 0x02c6,
+  0x89: 0x2030, 0x8a: 0x0160, 0x8b: 0x2039, 0x8c: 0x0152,
+  0x8e: 0x017d, 0x91: 0x2018, 0x92: 0x2019, 0x93: 0x201c,
+  0x94: 0x201d, 0x95: 0x2022, 0x96: 0x2013, 0x97: 0x2014,
+  0x98: 0x02dc, 0x99: 0x2122, 0x9a: 0x0161, 0x9b: 0x203a,
+  0x9c: 0x0153, 0x9e: 0x017e, 0x9f: 0x0178,
+};
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const MS_PER_DAY = 86400000;
 const EXCEL_1900_EPOCH_UTC = Date.UTC(1899, 11, 30);
@@ -307,6 +331,86 @@ const stripFormatLiterals = (formatCode = '') => {
   return cleaned;
 };
 
+const stripQuotesOnly = (formatCode = '') => {
+  let out = '';
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < formatCode.length; i += 1) {
+    const ch = formatCode[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '\\') escaped = true;
+    else if (ch === '"') inQuotes = true;
+    else out += ch;
+  }
+  return out;
+};
+
+const classifyTemporalFormat = (formatCode = '') => {
+  const unquoted = stripQuotesOnly(formatCode);
+  const stripped = stripFormatLiterals(formatCode);
+  const hasElapsed = /\[(?:h+|m+|s+)\]/i.test(unquoted);
+  const hasTime = hasElapsed || /[hs]/i.test(stripped) || /:m+|m+:/i.test(stripped);
+  const hasDate = /[yd]/i.test(stripped) || (/m/i.test(stripped) && !hasTime && !stripped.includes(':'));
+  if (hasDate && hasTime) return 'datetime';
+  if (hasDate) return 'date';
+  if (hasTime) return 'time';
+  return null;
+};
+
+const formatTimeSerial = (value, formatCode) => {
+  const unquoted = stripQuotesOnly(formatCode);
+  const stripped = stripFormatLiterals(formatCode);
+  const hasElapsed = /\[(?:h+|m+|s+)\]/i.test(unquoted);
+  const hasElapsedHours = /\[h+\]/i.test(unquoted);
+  const totalSeconds = Math.round((hasElapsed ? value : value - Math.floor(value)) * 86400);
+  const hasHours = hasElapsedHours || /h/i.test(stripped);
+  const hasSeconds = /s/i.test(stripped.replace(/am\/pm|a\/p/gi, ''));
+  const hasAmPm = /am\/pm|a\/p/i.test(stripped);
+
+  if (hasElapsedHours) {
+    const absSeconds = Math.max(0, Math.abs(totalSeconds));
+    const hrs = Math.floor(absSeconds / 3600);
+    const mins = Math.floor((absSeconds % 3600) / 60);
+    const secs = absSeconds % 60;
+    const base = `${hrs}:${String(mins).padStart(2, '0')}`;
+    const result = hasSeconds ? `${base}:${String(secs).padStart(2, '0')}` : base;
+    return totalSeconds < 0 ? `-${result}` : result;
+  }
+
+  if (!hasHours) {
+    const absSeconds = Math.max(0, Math.abs(totalSeconds));
+    const mins = Math.floor(absSeconds / 60);
+    const secs = absSeconds % 60;
+    const result = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    return totalSeconds < 0 ? `-${result}` : result;
+  }
+
+  const daySeconds = ((totalSeconds % 86400) + 86400) % 86400;
+  const hours24 = Math.floor(daySeconds / 3600);
+  const mins = Math.floor((daySeconds % 3600) / 60);
+  const secs = daySeconds % 60;
+  const padHour = /hh/i.test(stripped);
+
+  if (hasAmPm) {
+    const isPm = hours24 >= 12;
+    const hours12 = hours24 % 12 || 12;
+    const hStr = padHour ? String(hours12).padStart(2, '0') : String(hours12);
+    const body = `${hStr}:${String(mins).padStart(2, '0')}${hasSeconds ? `:${String(secs).padStart(2, '0')}` : ''}`;
+    const suffix = /am\/pm/i.test(stripped) ? (isPm ? 'PM' : 'AM') : (isPm ? 'P' : 'A');
+    return `${body} ${suffix}`;
+  }
+
+  const hStr = padHour ? String(hours24).padStart(2, '0') : String(hours24);
+  return `${hStr}:${String(mins).padStart(2, '0')}${hasSeconds ? `:${String(secs).padStart(2, '0')}` : ''}`;
+};
+
 const formatNumericCellForText = (value, formatCode) => {
   if (typeof value !== 'number' || !Number.isFinite(value) || typeof formatCode !== 'string') {
     return null;
@@ -337,6 +441,10 @@ const formatNumericCellForText = (value, formatCode) => {
   if (Number.isInteger(value) && /^0{2,}$/.test(zeroPadSection)) {
     const padded = String(Math.abs(value)).padStart(zeroPadSection.length, '0');
     return value < 0 ? `-${padded}` : padded;
+  }
+
+  if (classifyTemporalFormat(formatCode) === 'time') {
+    return formatTimeSerial(value, formatCode);
   }
 
   return null;
@@ -966,11 +1074,9 @@ const parseSharedStringsXml = (xml) => {
   return strings;
 };
 
-const isCustomDateFormatCode = (formatCode) => /[ymd]/i.test(stripFormatLiterals(formatCode));
-
 const parseStylesMeta = (xml) => {
   const customNumFmts = new Map();
-  const dateStyleIndices = new Set();
+  const dateStyleKinds = new Map();
   const styleNumberFormats = new Map();
   let inCellXfs = false;
   let xfIndex = 0;
@@ -989,16 +1095,25 @@ const parseStylesMeta = (xml) => {
         const numFmtId = Number.parseInt(attrs.numFmtId ?? '0', 10);
         const applyFmt = attrs.applyNumberFormat !== '0';
         const customCode = customNumFmts.get(numFmtId);
-        const resolvedCode = customCode ?? BUILTIN_PERCENT_FORMATS.get(numFmtId);
+        const resolvedCode = customCode
+          ?? BUILTIN_PERCENT_FORMATS.get(numFmtId)
+          ?? BUILTIN_TIME_FORMATS.get(numFmtId)
+          ?? BUILTIN_DATETIME_FORMATS.get(numFmtId);
         if (applyFmt && typeof resolvedCode === 'string' && resolvedCode) {
           styleNumberFormats.set(xfIndex, resolvedCode);
         }
-        const isDate = applyFmt && (
-          BUILTIN_DATE_NUMFMT_IDS.has(numFmtId)
-          || (typeof customCode === 'string' && isCustomDateFormatCode(customCode))
-        );
-        if (isDate) {
-          dateStyleIndices.add(xfIndex);
+
+        if (applyFmt) {
+          if (BUILTIN_DATE_NUMFMT_IDS.has(numFmtId)) {
+            dateStyleKinds.set(xfIndex, 'date');
+          } else if (BUILTIN_DATETIME_FORMATS.has(numFmtId)) {
+            dateStyleKinds.set(xfIndex, 'datetime');
+          } else if (!BUILTIN_TIME_FORMATS.has(numFmtId) && typeof customCode === 'string') {
+            const temporalKind = classifyTemporalFormat(customCode);
+            if (temporalKind === 'date' || temporalKind === 'datetime') {
+              dateStyleKinds.set(xfIndex, temporalKind);
+            }
+          }
         }
         xfIndex += 1;
       }
@@ -1010,7 +1125,7 @@ const parseStylesMeta = (xml) => {
     },
   });
 
-  return { dateStyleIndices, styleNumberFormats };
+  return { dateStyleKinds, styleNumberFormats };
 };
 
 const excelSerialToIsoDate = (serial, date1904) => {
@@ -1029,7 +1144,7 @@ const buildWorksheetCellFromXml = ({
   vText,
   isText,
   sharedStrings,
-  dateStyleIndices,
+  dateStyleKinds,
   styleNumberFormats,
   date1904,
   cellDates,
@@ -1069,18 +1184,23 @@ const buildWorksheetCellFromXml = ({
     return { t: 's', v: trimmed };
   }
 
-  if (cellDates && dateStyleIndices.has(styleIndex)) {
+  const dateKind = dateStyleKinds?.get(styleIndex);
+  const numberFormat = styleNumberFormats?.get(styleIndex);
+  if (cellDates && dateKind) {
     const isoDate = excelSerialToIsoDate(num, date1904);
     if (isoDate !== null) {
+      if (dateKind === 'datetime' && Math.abs(num - Math.floor(num)) > 1e-6) {
+        const timeText = formatTimeSerial(num, numberFormat || 'hh:mm');
+        return { t: 'd', v: `${isoDate} ${timeText}` };
+      }
       return { t: 'd', v: isoDate };
     }
   }
 
-  const numberFormat = styleNumberFormats?.get(styleIndex);
   return numberFormat ? { t: 'n', v: num, z: numberFormat } : { t: 'n', v: num };
 };
 
-const parseWorksheetXml = (xml, { sharedStrings, dateStyleIndices, styleNumberFormats, date1904, cellDates }) => {
+const parseWorksheetXml = (xml, { sharedStrings, dateStyleKinds, styleNumberFormats, date1904, cellDates }) => {
   const ws = {};
   let nextRowIndex = 0;
   let currentRowIndex = 0;
@@ -1155,7 +1275,7 @@ const parseWorksheetXml = (xml, { sharedStrings, dateStyleIndices, styleNumberFo
           vText,
           isText,
           sharedStrings,
-          dateStyleIndices,
+          dateStyleKinds,
           styleNumberFormats,
           date1904,
           cellDates,
@@ -1244,9 +1364,9 @@ const parseXlsxArchive = (bytes, { cellDates = false } = {}) => {
 
   const stylesPath = findRelTargetPath(relsMap, '/styles', 'xl/styles.xml');
   const stylesBytes = entryMap.get(stylesPath) || entryMap.get('xl/styles.xml');
-  const { dateStyleIndices, styleNumberFormats } = stylesBytes
+  const { dateStyleKinds, styleNumberFormats } = stylesBytes
     ? parseStylesMeta(strFromU8(stylesBytes))
-    : { dateStyleIndices: new Set(), styleNumberFormats: new Map() };
+    : { dateStyleKinds: new Map(), styleNumberFormats: new Map() };
 
   const wb = book_new();
   sheets.forEach((sheet, idx) => {
@@ -1261,7 +1381,7 @@ const parseXlsxArchive = (bytes, { cellDates = false } = {}) => {
 
     const ws = parseWorksheetXml(strFromU8(wsBytes), {
       sharedStrings,
-      dateStyleIndices,
+      dateStyleKinds,
       styleNumberFormats,
       date1904,
       cellDates,
@@ -1452,6 +1572,16 @@ const decodeUtf16BeFallback = (payload) => {
   return new TextDecoder('utf-16le').decode(swapped);
 };
 
+const decodeWindows1252 = (bytes) => {
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+    const code = b >= 0x80 && b <= 0x9f ? (WIN1252_EXTRA[b] ?? b) : b;
+    parts.push(String.fromCharCode(code));
+  }
+  return parts.join('');
+};
+
 const decodeTextSpreadsheetBytes = (bytes) => {
   if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
     return new TextDecoder('utf-16le').decode(bytes.subarray(2));
@@ -1473,11 +1603,7 @@ const decodeTextSpreadsheetBytes = (bytes) => {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    try {
-      return new TextDecoder('windows-1252').decode(bytes);
-    } catch {
-      return new TextDecoder('utf-8').decode(bytes);
-    }
+    return decodeWindows1252(bytes);
   }
 };
 

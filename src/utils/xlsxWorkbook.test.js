@@ -562,6 +562,52 @@ test('OOXML reader parses sharedStrings (plain, rich-text, rPh skipped, entities
   assert.deepEqual(localizedRows, [
     { D27: '2026-03-01', D30: '2026-03-01', D50: '2026-03-01', D57: '2026-03-01' },
   ]);
+
+  // Verify time-only and datetime formats do not turn 0.375 into 1899-12-30
+  const timeXlsx = buildExternalXlsx({
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="Comms Plan" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="h:mm"/></numFmts>
+        <cellXfs count="5">
+          <xf numFmtId="0"/>
+          <xf numFmtId="20" applyNumberFormat="1"/>
+          <xf numFmtId="18" applyNumberFormat="1"/>
+          <xf numFmtId="164" applyNumberFormat="1"/>
+          <xf numFmtId="22" applyNumberFormat="1"/>
+        </cellXfs>
+      </styleSheet>`,
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>Day/Time</t></is></c>
+            <c r="B1" t="inlineStr"><is><t>Clock12</t></is></c>
+            <c r="C1" t="inlineStr"><is><t>CustomTime</t></is></c>
+            <c r="D1" t="inlineStr"><is><t>DateTime</t></is></c>
+          </row>
+          <row r="2">
+            <c r="A2" s="1"><v>0.375</v></c>
+            <c r="B2" s="2"><v>0.5625</v></c>
+            <c r="C2" s="3"><v>0.375</v></c>
+            <c r="D2" s="4"><v>46082.375</v></c>
+          </row>
+        </sheetData>
+      </worksheet>`,
+  });
+
+  const timeWb = XLSX.read(timeXlsx, { type: 'array', cellDates: true });
+  const timeRows = XLSX.utils.sheet_to_json(timeWb.Sheets['Comms Plan'], { raw: false });
+  assert.deepEqual(timeRows, [
+    { 'Day/Time': '9:00', Clock12: '1:30 PM', CustomTime: '9:00', DateTime: '2026-03-01 9:00' },
+  ]);
 });
 
 test('CSV reader supports BOM, UTF-16LE/BE BOM, quoted commas, escaped quotes, embedded newlines, blank trailing rows, and semicolon/tab delimiters', () => {
