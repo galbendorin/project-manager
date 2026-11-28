@@ -182,6 +182,74 @@ test('finance analysis workbook generates valid OOXML styles, column widths, aut
   assert.deepEqual(reread.SheetNames, wb.SheetNames);
   const summaryRows = XLSX.utils.sheet_to_json(reread.Sheets['02_MONTHLY_SUMMARY'], { raw: true });
   assert.equal(summaryRows[0]['Planned income'], 3000);
+  const summaryTextRows = XLSX.utils.sheet_to_json(reread.Sheets['02_MONTHLY_SUMMARY'], { raw: false });
+  assert.equal(summaryTextRows[0]['Savings rate'], '73.3%');
+});
+
+test('percentage formats (built-in 9/10 and custom) format raw:false strings cleanly for schedule % Complete', () => {
+  const pctXlsx = buildExternalXlsx({
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="Schedule" sheetId="1" r:id="rId1"/></sheets>
+      </workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts>
+        <cellXfs count="4">
+          <xf numFmtId="0"/>
+          <xf numFmtId="9" applyNumberFormat="1"/>
+          <xf numFmtId="10" applyNumberFormat="1"/>
+          <xf numFmtId="164" applyNumberFormat="1"/>
+        </cellXfs>
+      </styleSheet>`,
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>Name</t></is></c>
+            <c r="B1" t="inlineStr"><is><t>% Complete</t></is></c>
+          </row>
+          <row r="2">
+            <c r="A2" t="inlineStr"><is><t>Half Done</t></is></c>
+            <c r="B2" s="1"><v>0.5</v></c>
+          </row>
+          <row r="3">
+            <c r="A3" t="inlineStr"><is><t>Complete</t></is></c>
+            <c r="B3" s="1"><v>1</v></c>
+          </row>
+          <row r="4">
+            <c r="A4" t="inlineStr"><is><t>Float Precision</t></is></c>
+            <c r="B4" s="2"><v>0.57</v></c>
+          </row>
+          <row r="5">
+            <c r="A5" t="inlineStr"><is><t>Quarter</t></is></c>
+            <c r="B5" s="3"><v>0.255</v></c>
+          </row>
+        </sheetData>
+      </worksheet>`,
+  });
+
+  const wb = XLSX.read(pctXlsx, { type: 'array', cellDates: true });
+  const textRows = XLSX.utils.sheet_to_json(wb.Sheets.Schedule, { raw: false });
+  assert.deepEqual(textRows, [
+    { Name: 'Half Done', '% Complete': '50%' },
+    { Name: 'Complete', '% Complete': '100%' },
+    { Name: 'Float Precision', '% Complete': '57.00%' },
+    { Name: 'Quarter', '% Complete': '25.5%' },
+  ]);
+
+  const parsedSchedule = parseScheduleSheet(textRows);
+  assert.equal(parsedSchedule[0].pct, 50);
+  assert.equal(parsedSchedule[1].pct, 100);
+  assert.equal(parsedSchedule[2].pct, 57);
+
+  const rawRows = XLSX.utils.sheet_to_json(wb.Sheets.Schedule, { raw: true });
+  assert.equal(rawRows[0]['% Complete'], 0.5);
+  assert.equal(wb.Sheets.Schedule.B2.z, '0%');
 });
 
 test('timesheet export shape works with aoa_to_sheet + sheet_add_json omitting header option', () => {

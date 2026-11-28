@@ -7,6 +7,10 @@ const MAX_TOTAL_UNZIPPED_BYTES = 50 * 1024 * 1024;
 const CELL_REF_PATTERN = /^([A-Za-z]+)([1-9][0-9]*)$/;
 const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BUILTIN_DATE_NUMFMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
+const BUILTIN_PERCENT_FORMATS = new Map([
+  [9, '0%'],
+  [10, '0.00%'],
+]);
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const MS_PER_DAY = 86400000;
 const EXCEL_1900_EPOCH_UTC = Date.UTC(1899, 11, 30);
@@ -258,12 +262,78 @@ export function json_to_sheet(rows = [], opts = {}) {
   return sheet_add_json({}, rows, opts);
 }
 
+const stripFormatLiterals = (formatCode = '') => {
+  let cleaned = '';
+  let inQuotes = false;
+  let inBracket = false;
+  let escaped = false;
+
+  for (let i = 0; i < formatCode.length; i += 1) {
+    const ch = formatCode[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (inBracket) {
+      if (ch === ']') inBracket = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === '[') {
+      inBracket = true;
+    } else {
+      cleaned += ch;
+    }
+  }
+
+  return cleaned;
+};
+
+const formatPercentCell = (value, formatCode) => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || typeof formatCode !== 'string') {
+    return null;
+  }
+  const stripped = stripFormatLiterals(formatCode);
+  if (!stripped.includes('%')) {
+    return null;
+  }
+
+  const sections = stripped.split(';');
+  const rawSection = value < 0 && sections[1]?.includes('%') ? sections[1] : sections[0];
+  const section = rawSection.includes('%') ? rawSection : stripped;
+  const pct = value * 100;
+  const decimalMatch = /\.([0#?]+)/.exec(section);
+
+  if (decimalMatch) {
+    const decimals = Math.min(10, decimalMatch[1].length);
+    const rounded = Number(pct.toFixed(decimals));
+    const normalized = Object.is(rounded, -0) ? 0 : rounded;
+    return decimalMatch[1].includes('0')
+      ? `${normalized.toFixed(decimals)}%`
+      : `${String(normalized)}%`;
+  }
+
+  const rounded = Math.round(pct);
+  return `${Object.is(rounded, -0) ? 0 : rounded}%`;
+};
+
 const formatCellForSheetToJson = (cell, raw) => {
   if (!cell || cell.v === undefined || cell.v === null) return '';
   if (!raw) {
     if (cell.t === 'b') return cell.v ? 'TRUE' : 'FALSE';
     if (cell.t === 'd') {
       return cell.v instanceof Date ? cell.v.toISOString().slice(0, 10) : String(cell.v);
+    }
+    if (cell.t === 'n' && typeof cell.z === 'string') {
+      const percentText = formatPercentCell(cell.v, cell.z);
+      if (percentText !== null) return percentText;
     }
     return String(cell.v);
   }
@@ -878,43 +948,12 @@ const parseSharedStringsXml = (xml) => {
   return strings;
 };
 
-const isCustomDateFormatCode = (formatCode) => {
-  let cleaned = '';
-  let inQuotes = false;
-  let inBracket = false;
-  let escaped = false;
+const isCustomDateFormatCode = (formatCode) => /[ymd]/i.test(stripFormatLiterals(formatCode));
 
-  for (let i = 0; i < formatCode.length; i += 1) {
-    const ch = formatCode[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (inQuotes) {
-      if (ch === '"') inQuotes = false;
-      continue;
-    }
-    if (inBracket) {
-      if (ch === ']') inBracket = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === '[') {
-      inBracket = true;
-    } else {
-      cleaned += ch;
-    }
-  }
-
-  return /[ymd]/i.test(cleaned);
-};
-
-const parseStylesDateIndices = (xml) => {
+const parseStylesMeta = (xml) => {
   const customNumFmts = new Map();
   const dateStyleIndices = new Set();
+  const styleNumberFormats = new Map();
   let inCellXfs = false;
   let xfIndex = 0;
 
@@ -932,6 +971,10 @@ const parseStylesDateIndices = (xml) => {
         const numFmtId = Number.parseInt(attrs.numFmtId ?? '0', 10);
         const applyFmt = attrs.applyNumberFormat !== '0';
         const customCode = customNumFmts.get(numFmtId);
+        const resolvedCode = customCode ?? BUILTIN_PERCENT_FORMATS.get(numFmtId);
+        if (applyFmt && typeof resolvedCode === 'string' && resolvedCode) {
+          styleNumberFormats.set(xfIndex, resolvedCode);
+        }
         const isDate = applyFmt && (
           BUILTIN_DATE_NUMFMT_IDS.has(numFmtId)
           || (typeof customCode === 'string' && isCustomDateFormatCode(customCode))
@@ -949,7 +992,7 @@ const parseStylesDateIndices = (xml) => {
     },
   });
 
-  return dateStyleIndices;
+  return { dateStyleIndices, styleNumberFormats };
 };
 
 const excelSerialToIsoDate = (serial, date1904) => {
@@ -969,6 +1012,7 @@ const buildWorksheetCellFromXml = ({
   isText,
   sharedStrings,
   dateStyleIndices,
+  styleNumberFormats,
   date1904,
   cellDates,
 }) => {
@@ -1014,10 +1058,11 @@ const buildWorksheetCellFromXml = ({
     }
   }
 
-  return { t: 'n', v: num };
+  const numberFormat = styleNumberFormats?.get(styleIndex);
+  return numberFormat ? { t: 'n', v: num, z: numberFormat } : { t: 'n', v: num };
 };
 
-const parseWorksheetXml = (xml, { sharedStrings, dateStyleIndices, date1904, cellDates }) => {
+const parseWorksheetXml = (xml, { sharedStrings, dateStyleIndices, styleNumberFormats, date1904, cellDates }) => {
   const ws = {};
   let nextRowIndex = 0;
   let currentRowIndex = 0;
@@ -1093,6 +1138,7 @@ const parseWorksheetXml = (xml, { sharedStrings, dateStyleIndices, date1904, cel
           isText,
           sharedStrings,
           dateStyleIndices,
+          styleNumberFormats,
           date1904,
           cellDates,
         });
@@ -1180,7 +1226,9 @@ const parseXlsxArchive = (bytes, { cellDates = false } = {}) => {
 
   const stylesPath = findRelTargetPath(relsMap, '/styles', 'xl/styles.xml');
   const stylesBytes = entryMap.get(stylesPath) || entryMap.get('xl/styles.xml');
-  const dateStyleIndices = stylesBytes ? parseStylesDateIndices(strFromU8(stylesBytes)) : new Set();
+  const { dateStyleIndices, styleNumberFormats } = stylesBytes
+    ? parseStylesMeta(strFromU8(stylesBytes))
+    : { dateStyleIndices: new Set(), styleNumberFormats: new Map() };
 
   const wb = book_new();
   sheets.forEach((sheet, idx) => {
@@ -1196,6 +1244,7 @@ const parseXlsxArchive = (bytes, { cellDates = false } = {}) => {
     const ws = parseWorksheetXml(strFromU8(wsBytes), {
       sharedStrings,
       dateStyleIndices,
+      styleNumberFormats,
       date1904,
       cellDates,
     });
