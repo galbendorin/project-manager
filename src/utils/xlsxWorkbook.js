@@ -1350,9 +1350,15 @@ const detectCsvDelimiter = (text) => {
   return bestDelimiter;
 };
 
+const CSV_SEP_DIRECTIVE_PATTERN = /^"?sep=([^\r\n"])"?(?:\r\n|\n|\r)/i;
+
 const parseCsvRows = (rawText) => {
-  const text = String(rawText ?? '').replace(/^\uFEFF/, '');
-  const delimiter = detectCsvDelimiter(text);
+  let text = String(rawText ?? '').replace(/^\uFEFF/, '');
+  const sepMatch = CSV_SEP_DIRECTIVE_PATTERN.exec(text);
+  const delimiter = sepMatch ? sepMatch[1] : detectCsvDelimiter(text);
+  if (sepMatch) {
+    text = text.slice(sepMatch[0].length);
+  }
   const rows = [];
   let row = [];
   let field = '';
@@ -1464,7 +1470,15 @@ const decodeTextSpreadsheetBytes = (bytes) => {
     throw new Error('Unsupported binary spreadsheet format — please import .xlsx, .csv, or .json.');
   }
 
-  return new TextDecoder('utf-8').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder('windows-1252').decode(bytes);
+    } catch {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+  }
 };
 
 export function read(data, opts = {}) {

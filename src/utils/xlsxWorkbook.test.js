@@ -610,6 +610,23 @@ test('CSV reader supports BOM, UTF-16LE/BE BOM, quoted commas, escaped quotes, e
   const utf16BeWb = XLSX.read(encodeUtf16(utf16Sample, false), { type: 'array', fileName: 'unicode-be.csv' });
   const utf16BeRows = XLSX.utils.sheet_to_json(utf16BeWb.Sheets.Sheet1, { raw: false });
   assert.deepEqual(utf16BeRows, [{ ID: '1', Name: 'Unicode Plan', Start: '2026-04-01' }]);
+
+  const sepCsv = 'sep=;\r\nID;Name;Start;Duration\r\n1;Build;2026-03-01;5\r\n';
+  const sepWb = XLSX.read(new TextEncoder().encode(sepCsv), { type: 'array', fileName: 'excel-sep.csv' });
+  const sepSchedule = parseScheduleSheet(XLSX.utils.sheet_to_json(sepWb.Sheets.Sheet1, { raw: false }));
+  assert.deepEqual(sepSchedule.map((item) => ({ id: item.id, name: item.name, start: item.start, dur: item.dur })), [
+    { id: 1, name: 'Build', start: '2026-03-01', dur: 5 },
+  ]);
+
+  // Windows-1252 encoded "Name,Notes\nCafé,£100 / €50" (é=0xE9, £=0xA3, €=0x80)
+  const asciiPart1 = new TextEncoder().encode('Name,Notes\nCaf');
+  const win1252Bytes = new Uint8Array([
+    ...asciiPart1,
+    0xe9, 0x2c, 0xa3, ...new TextEncoder().encode('100 / '), 0x80, ...new TextEncoder().encode('50\n'),
+  ]);
+  const win1252Wb = XLSX.read(win1252Bytes, { type: 'array', fileName: 'win1252.csv' });
+  const win1252Rows = XLSX.utils.sheet_to_json(win1252Wb.Sheets.Sheet1, { raw: false });
+  assert.deepEqual(win1252Rows, [{ Name: 'Café', Notes: '£100 / €50' }]);
 });
 
 test('security and error guards reject legacy .xls, NUL binaries, path traversal, oversized archives, and prototype pollution headers', () => {
