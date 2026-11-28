@@ -62,7 +62,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return null
-          if (id.includes('xlsx')) return 'xlsx'
+          if (id.includes('fflate')) return 'xlsx'
           if (id.includes('@supabase')) return 'supabase-vendor'
           if (id.includes('react')) return 'react-vendor'
           return 'vendor'
