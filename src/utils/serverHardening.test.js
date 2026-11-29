@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_placeholder';
 
 const { resolveCheckoutStartFailure } = await import('../../api/create-checkout-session.js');
-const { resolveProjectInviteRpcResponse } = await import('../../api/project-members-invite.js');
+const { resolveProjectInviteRpcResponse } = await import('../../api/project-members.js');
 const {
   PENDING_INVITE_ACCEPT_RATE_LIMIT,
   buildPendingInviteAcceptRateLimitKey,
   createPendingInviteAcceptHandler,
   hasVerifiedInviteEmail,
-} = await import('../../api/project-members-accept-pending.js');
+} = await import('../../api/project-members.js');
 const { resolveAiAllowanceFailure } = await import('../../api/ai-generate.js');
 
 test('resolveCheckoutStartFailure blocks duplicate subscription starts', () => {

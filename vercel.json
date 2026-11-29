@@ -72,6 +72,18 @@
       "destination": "/api/push-subscriptions"
     },
     {
+      "source": "/api/project-members-invite",
+      "destination": "/api/project-members?op=invite"
+    },
+    {
+      "source": "/api/project-members-remove",
+      "destination": "/api/project-members?op=remove"
+    },
+    {
+      "source": "/api/project-members-accept-pending",
+      "destination": "/api/project-members?op=accept-pending"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
