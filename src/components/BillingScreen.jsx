@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import AuthenticatedFooter from './AuthenticatedFooter';
 import { usePlan } from '../contexts/PlanContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { getAccountExportFilename } from '../utils/accountExport';
 import { markBillingSyncPending } from '../utils/billingSync';
 import { TRIAL_OFFER_LABEL } from '../utils/trialOffer';
 import { supabase } from '../lib/supabase';
@@ -9,8 +11,17 @@ import { supabase } from '../lib/supabase';
 export default function BillingScreen({ onClose, onOpenPricing }) {
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalError, setPortalError] = useState('');
+  const [exportState, setExportState] = useState({ status: 'idle', message: '' });
+  const exportRequest = useRef(null);
+  const isOnline = useOnlineStatus();
   const { user } = useAuth();
+  const userId = user?.id;
   const { userProfile, effectivePlan, isAdmin } = usePlan();
+
+  useEffect(() => () => {
+    exportRequest.current?.abort();
+    exportRequest.current = null;
+  }, [userId]);
 
   const stripeCustomerId = userProfile?.stripe_customer_id;
   const subscriptionStatus = userProfile?.subscription_status;
@@ -52,6 +63,62 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
       console.error('Portal fetch error:', err);
     } finally {
       setPortalLoading(false);
+    }
+  };
+
+  const handleAccountExport = async () => {
+    if (!userId || !isOnline || exportRequest.current) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    exportRequest.current = controller;
+    setExportState({ status: 'loading', message: '' });
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (signal.aborted) return;
+      if (session?.user?.id !== userId || !session?.access_token) {
+        throw new Error('Your session has expired. Please sign in again to download your data.');
+      }
+
+      const response = await fetch('/api/account-export', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        signal,
+      });
+      if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/json')) {
+        throw new Error(getAccountExportError(response.status));
+      }
+
+      const file = await response.blob();
+      if (signal.aborted) return;
+      const filename = response.headers.get('Content-Disposition')
+        ?.match(/^attachment;\s*filename="(pm-workspace-export-\d{4}-\d{2}-\d{2}\.json)"$/i)?.[1]
+        ?? getAccountExportFilename();
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.hidden = true;
+      document.body.appendChild(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      setExportState({ status: 'success', message: 'Your download has started.' });
+    } catch (error) {
+      if (!signal.aborted) {
+        const message = !navigator.onLine
+          ? 'You’re offline. Reconnect and try again.'
+          : error instanceof TypeError
+            ? 'Couldn’t connect. Check your connection and try again.'
+            : error.message || getAccountExportError();
+        setExportState({ status: 'error', message });
+      }
+    } finally {
+      if (exportRequest.current === controller) exportRequest.current = null;
     }
   };
 
@@ -109,7 +176,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full relative">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full relative max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain">
         {/* Close button */}
         <button
           onClick={onClose}
@@ -122,13 +189,13 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
         </button>
 
         {/* Header */}
-        <div className="px-8 pt-8 pb-4">
+        <div className="px-5 sm:px-8 pt-8 pb-4">
           <h2 className="text-2xl font-bold text-gray-900">Billing & Plan</h2>
-          <p className="text-gray-500 mt-1 text-sm">{user?.email}</p>
+          <p className="text-gray-500 mt-1 text-sm break-all">{user?.email}</p>
         </div>
 
         {/* Plan info card */}
-        <div className="mx-8 p-5 rounded-xl bg-gray-50 border border-gray-100">
+        <div className="mx-5 sm:mx-8 p-5 rounded-xl bg-gray-50 border border-gray-100">
           <div className="flex items-center justify-between mb-4">
             <div>
               <p className="text-sm text-gray-500 mb-1">Current plan</p>
@@ -186,7 +253,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
         </div>
 
         {/* Actions */}
-        <div className="px-8 py-6 space-y-3">
+        <div className="px-5 sm:px-8 py-6 space-y-3">
           {portalError && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
               {portalError}
@@ -226,6 +293,27 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
           )}
         </div>
 
+        <section className="mx-5 sm:mx-8 mb-6 border-t border-slate-200 pt-5" aria-labelledby="account-privacy-heading">
+          <h3 id="account-privacy-heading" className="font-semibold text-gray-900">Account &amp; Privacy</h3>
+          <p className="mt-1 text-sm text-gray-600">Save a copy of your account and the data you own.</p>
+          <button
+            type="button"
+            onClick={handleAccountExport}
+            disabled={!userId || !isOnline || exportState.status === 'loading'}
+            aria-busy={exportState.status === 'loading'}
+            className="mt-3 min-h-[44px] w-full rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {exportState.status === 'loading' ? 'Preparing your download…' : 'Download my data (JSON)'}
+          </button>
+          {!isOnline && <p className="mt-2 text-sm text-gray-600" role="status">Reconnect to download your data.</p>}
+          {exportState.message && (
+            <p className={`mt-2 text-sm ${exportState.status === 'error' ? 'text-rose-700' : 'text-emerald-700'}`}
+              role={exportState.status === 'error' ? 'alert' : 'status'}>
+              {exportState.message}
+            </p>
+          )}
+        </section>
+
         {/* Footer */}
         <AuthenticatedFooter
           compact
@@ -234,6 +322,19 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
       </div>
     </div>
   );
+}
+
+function getAccountExportError(status) {
+  switch (status) {
+    case 401:
+      return 'Your session has expired. Please sign in again to download your data.';
+    case 429:
+      return 'You’ve reached the download limit. Please try again later.';
+    case 503:
+      return 'Data downloads are temporarily unavailable. Please try again shortly.';
+    default:
+      return 'Unable to prepare your data download right now. Please try again.';
+  }
 }
 
 function isCurrentlyProOrAdmin(plan, isAdmin) {

@@ -84,6 +84,10 @@
       "destination": "/api/project-members?op=accept-pending"
     },
     {
+      "source": "/api/account-export",
+      "destination": "/api/account?op=export"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
