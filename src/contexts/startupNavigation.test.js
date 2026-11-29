@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import * as planAccess from '../utils/planAccess.js';
 import * as financeAccess from '../utils/financeAccess.js';
+import * as appRouteManifest from '../utils/appRouteManifest.js';
 import { shouldRefreshAfterFocus } from '../utils/refreshThrottle.js';
 
 const tick = () => new Promise(setImmediate);
@@ -78,15 +79,18 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     supabase: { rpc: kind => ({ single: () => enqueue(kind) }), from: () => ({ select: () => ({ eq: () => enqueue('projects') }) }) },
   });
   const appSource = await readFile(new URL('../App.jsx', import.meta.url), 'utf8');
-  const routing = appSource.slice(appSource.indexOf('function App() {'), appSource.indexOf("  if (currentPath === '/privacy')"));
+  const routing = appSource.slice(appSource.indexOf('function App() {'), appSource.indexOf('  const publicRoute = getPublicRoute(currentPath);'));
   const renderApp = vm.runInNewContext(`${routing}\nreturn { currentPath, planLoading };\n}\nApp`, {
     ...appHooks.hooks, ...financeAccess, window,
     useAuth: () => auth, usePlan: () => plan, useCheckoutStatus: () => null, useOnlineStatus: () => true,
     useTodoSourceNavigation: () => ({ request: null, error: '', openSource() {}, clear() {} }),
     loadAccentTheme: () => 'orchid', applyAccentTheme() {}, saveAccentTheme() {},
-    getInitialAppPath: () => path === '/' ? savedPath : path, readAppShortcutIntent: () => null,
+    getInitialAppPath: () => path === '/' ? appRouteManifest.resolveSavedAppPath(savedPath) : path,
+    readAppShortcutIntent: () => null,
     hasPendingServiceWorker: () => false, getFeatureByRoute: () => null, canAccessItilQuiz: () => false,
-    normalizeAppPath: value => value, saveLastAppPath() {}, clearLastProject() {}, loadLastProject: () => null,
+    normalizeAppPath: appRouteManifest.normalizeAppPath,
+    isKnownAppRoute: appRouteManifest.isKnownAppRoute,
+    saveLastAppPath() {}, clearLastProject() {}, loadLastProject: () => null,
     isHouseholdToolPath: value => ['/shopping', '/meals', '/baby', '/habits', '/weight'].includes(value),
   });
   const render = () => {
