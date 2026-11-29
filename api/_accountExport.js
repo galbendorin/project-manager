@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { applyApiCors, getUserSupabase, requireAuthenticatedUser } from './_auth.js';
+import { applyApiCors, getAdminSupabase, getUserSupabase, requireAuthenticatedUser } from './_auth.js';
 import { logServerError, recordServerMetric } from './_observability.js';
 import { checkRateLimit, getClientIp, sendRateLimitResponse } from './_rateLimit.js';
 import {
@@ -26,11 +26,18 @@ const OWNED_TABLES = [
     'meal_library_meals', 'meal_plan_weeks', 'meal_plan_grocery_batches', 'baby_profiles',
     'baby_feed_entries', 'baby_nappy_entries', 'baby_sleep_blocks', 'baby_weight_entries',
     'habit_items', 'habit_entries', 'habit_reminders', 'weight_entries',
+  ].map((name) => ({ name })),
+  { name: 'weight_tracker_settings', rowKey: 'user_id' },
+];
+
+// Finance user_id belongs to the household owner. Finance entitlement
+// gates access to the tool even when that owner's data is still retained.
+const FINANCE_TABLES = [
+  ...[
     'finance_categories', 'finance_budget_items', 'finance_actual_entries', 'finance_balance_snapshots',
     'finance_goals', 'finance_mortgages', 'finance_scenarios', 'finance_scenario_changes',
     'finance_month_reconciliations', 'finance_month_reconciliation_lines',
   ].map((name) => ({ name })),
-  { name: 'weight_tracker_settings', rowKey: 'user_id' },
   { name: 'finance_profiles', rowKey: 'user_id' },
 ];
 
@@ -76,15 +83,17 @@ async function readOwnedRows(supabase, userId, {
   }
 }
 
-async function collectAccountData(supabase, userId) {
+async function collectAccountData(supabase, financeSupabase, userId) {
   const tables = {};
   const unavailableTables = [];
 
-  for (const group of [OWNED_TABLES, CHILD_TABLES]) {
+  for (const [client, group] of [
+    [supabase, OWNED_TABLES], [supabase, CHILD_TABLES], [financeSupabase, FINANCE_TABLES],
+  ]) {
     for (let index = 0; index < group.length; index += CONCURRENT_TABLES) {
       const batch = group.slice(index, index + CONCURRENT_TABLES);
       const results = await Promise.all(batch.map((table) => (
-        unavailableTables.includes(table.parent) ? null : readOwnedRows(supabase, userId, table)
+        unavailableTables.includes(table.parent) ? null : readOwnedRows(client, userId, table)
       )));
       for (const [offset, table] of batch.entries()) {
         if (results[offset] === null) unavailableTables.push(table.name);
@@ -104,6 +113,7 @@ function* responseChunks(body) {
 
 export function createAccountExportHandler({
   getSupabaseForUser = getUserSupabase,
+  getFinanceSupabase = getAdminSupabase,
   requireUser = requireAuthenticatedUser,
   rateLimit = checkRateLimit,
   logError = logServerError,
@@ -137,9 +147,12 @@ export function createAccountExportHandler({
       // An author ID can outlive a shared-space membership. Keep RLS active
       // for both the owned rows and embedded parent records.
       const supabase = getSupabaseForUser(req);
-      if (!supabase) return res.status(503).json({ error: 'Data downloads are temporarily unavailable.' });
+      const financeSupabase = getFinanceSupabase();
+      if (!supabase || !financeSupabase) {
+        return res.status(503).json({ error: 'Data downloads are temporarily unavailable.' });
+      }
 
-      const data = await collectAccountData(supabase, user.id);
+      const data = await collectAccountData(supabase, financeSupabase, user.id);
       const now = new Date();
       const payload = buildAccountExport({ user, ...data, exportedAt: now.toISOString() });
       const body = Buffer.from(JSON.stringify(payload));

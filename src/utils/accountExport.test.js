@@ -77,6 +77,7 @@ function mockSupabase(fixtures = {}, errors = {}, canRead = () => true) {
 function testHandler({ supabase, ...overrides } = {}) {
   return createAccountHandler({ handleExport: createAccountExportHandler({
     getSupabaseForUser: () => supabase,
+    getFinanceSupabase: () => supabase,
     requireUser: async () => user,
     rateLimit: async () => ({ ok: true }),
     logError: () => {},
@@ -183,6 +184,7 @@ test('exports only currently accessible authored household rows through the call
   }, {}, (name) => name === 'weight_entries' || activeMembership);
   let activeMembership = true;
   const handler = testHandler({
+    supabase,
     getSupabaseForUser: (req) => {
       assert.equal(req.headers.authorization, 'Bearer fixture-token');
       return supabase;
@@ -203,10 +205,33 @@ test('exports only currently accessible authored household rows through the call
   )));
 });
 
+test('retained Finance data is scoped to the Finance owner even when their entitlement is off', async () => {
+  const userData = mockSupabase({}, {}, (name) => !name.startsWith('finance_'));
+  const finance = mockSupabase({
+    finance_goals: [
+      { id: 'own-goal', user_id: user.id },
+      { id: 'other-household-goal', user_id: otherId },
+    ],
+  });
+  const result = await request(testHandler({
+    supabase: userData.supabase,
+    getFinanceSupabase: () => finance.supabase,
+  }));
+  assert.equal(result.res.statusCode, 200);
+  assert.deepEqual(result.body().data.finance_goals, [{ id: 'own-goal', user_id: user.id }]);
+  assert.equal(new Set(finance.calls.map(({ name }) => name)).size, 11);
+  assert.ok(finance.calls.every(({ name, query }) => (
+    name.startsWith('finance_') && query.get('user_id') === `eq.${user.id}`
+  )));
+  assert.ok(userData.calls.every(({ name }) => !name.startsWith('finance_')));
+});
+
 test('fails closed when the caller-scoped export client is unavailable', async () => {
-  const result = await request(testHandler());
+  const { supabase, calls } = mockSupabase();
+  const result = await request(testHandler({ getFinanceSupabase: () => supabase }));
   assert.equal(result.res.statusCode, 503);
   assert.equal(result.headers.get('content-disposition'), undefined);
+  assert.equal(calls.length, 0);
 });
 
 test('optional missing tables and their dependent children are reported without dropping other data', async () => {
@@ -218,7 +243,7 @@ test('optional missing tables and their dependent children are reported without 
   const result = await request(testHandler({ supabase }));
   assert.equal(result.res.statusCode, 200);
   const payload = result.body();
-  assert.deepEqual(payload.unavailableTables, ['baby_profiles', 'habit_entries', 'finance_goals', 'baby_sleep_entries']);
+  assert.deepEqual(payload.unavailableTables, ['baby_profiles', 'habit_entries', 'baby_sleep_entries', 'finance_goals']);
   assert.deepEqual(payload.data.habit_entries, []);
   assert.equal(payload.data.projects.length, 1);
   assert.ok(!calls.some(({ name }) => name === 'baby_sleep_entries'));
