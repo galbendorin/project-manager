@@ -15,6 +15,15 @@ import {
   saveLastProject,
 } from './utils/navigationState';
 import { getFeatureByRoute } from './utils/featureRegistry';
+import {
+  getAuthenticatedToolRoute,
+  getPublicRoute,
+  isKnownAppRoute,
+  normalizeAppPath,
+  resolveAuthenticatedToolAccess,
+  resolveSavedAppPath,
+  shouldWaitForPlanOnRoute,
+} from './utils/appRouteManifest';
 import { readAppShortcutIntent } from './utils/appShortcutIntent';
 import { activatePendingServiceWorker, hasPendingServiceWorker } from './utils/registerServiceWorker';
 import { AppStartupReady } from './components/AppErrorBoundary';
@@ -36,9 +45,15 @@ const AuthenticatedWeightShell = lazy(() => import('./components/AuthenticatedTo
 const AuthenticatedItilQuizShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedItilQuizShell })));
 const AuthenticatedFinancePlannerShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedFinancePlannerShell })));
 
-const normalizeAppPath = (value = '/') => {
-  const normalized = String(value || '/').replace(/\/+$/, '');
-  return normalized || '/';
+const TOOL_SHELL_BY_ID = {
+  timesheets: AuthenticatedTrackShell,
+  'itil-quiz': AuthenticatedItilQuizShell,
+  'financial-planner': AuthenticatedFinancePlannerShell,
+  'shopping-list': AuthenticatedShoppingShell,
+  'meal-planner': AuthenticatedMealPlannerShell,
+  baby: AuthenticatedBabyShell,
+  habits: AuthenticatedHabitsShell,
+  weight: AuthenticatedWeightShell,
 };
 
 const getInitialAppPath = () => {
@@ -50,7 +65,7 @@ const getInitialAppPath = () => {
     return '/';
   }
 
-  return pathname === '/' ? loadLastAppPath() : pathname;
+  return pathname === '/' ? resolveSavedAppPath(loadLastAppPath()) : pathname;
 };
 
 const PageFallback = ({ label = 'Loading...' }) => (
@@ -99,6 +114,29 @@ const PrivateToolUnavailable = ({ onGoToProjects, toolName = 'This tool' }) => (
         </h1>
         <p className="mt-3 text-sm leading-6 text-slate-500">
           {toolName} is private. Ask the account owner to enable it or invite you to their household plan.
+        </p>
+        <button
+          type="button"
+          onClick={onGoToProjects}
+          className="pm-toolbar-primary mt-6 rounded-2xl px-5 py-3 text-sm font-bold text-white"
+        >
+          Back to projects
+        </button>
+      </div>
+    </div>
+  </div>
+);
+
+const RouteNotFound = ({ onGoToProjects, path = '/' }) => (
+  <div className="min-h-screen bg-[var(--pm-page-bg,#f8fafc)] px-4 py-10">
+    <div className="mx-auto flex min-h-[70vh] max-w-xl items-center">
+      <div className="w-full rounded-[32px] border border-slate-200 bg-white p-6 text-center shadow-[0_24px_80px_rgba(15,23,42,0.08)]">
+        <p className="pm-kicker">Page not found</p>
+        <h1 className="mt-3 text-3xl font-black tracking-[-0.05em] text-slate-950">
+          This page could not be found
+        </h1>
+        <p className="mt-3 text-sm leading-6 text-slate-500">
+          No workspace screen matches <code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">{path}</code>. Return to your projects to continue.
         </p>
         <button
           type="button"
@@ -186,7 +224,9 @@ function App() {
       window.history[historyMethod]({}, '', nextPath);
     }
     setCurrentPath(nextPath);
-    saveLastAppPath(nextPath);
+    if (isKnownAppRoute(nextPath)) {
+      saveLastAppPath(nextPath);
+    }
   }, []);
 
   const openProjectSelector = useCallback(() => {
@@ -225,28 +265,14 @@ function App() {
     navigateToPath('/', { replace: true });
   }, [authLoading, currentPath, householdToolsEnabled, navigateToPath, planLoading, user]);
 
-  if (currentPath === '/privacy') {
-    return renderLazyPage(<LegalPage page="privacy" />, 'Loading policy...');
-  }
-
-  if (currentPath === '/terms') {
-    return renderLazyPage(<LegalPage page="terms" />, 'Loading terms...');
-  }
-
-  if (currentPath === '/cookie-storage-notice' || currentPath === '/cookies') {
-    return renderLazyPage(<LegalPage page="cookies" />, 'Loading notice...');
-  }
-
-  if (currentPath === '/privacy-requests') {
-    return renderLazyPage(<LegalPage page="privacy-requests" />, 'Loading privacy requests...');
-  }
-
-  if (currentPath === '/subprocessors') {
-    return renderLazyPage(<LegalPage page="subprocessors" />, 'Loading subprocessors...');
-  }
-
-  if (currentPath === '/pricing') {
-    return renderLazyPage(<PublicPricingPage />, 'Loading pricing...');
+  const publicRoute = getPublicRoute(currentPath);
+  if (publicRoute) {
+    return renderLazyPage(
+      publicRoute.kind === 'pricing'
+        ? <PublicPricingPage />
+        : <LegalPage page={publicRoute.page} />,
+      publicRoute.loadingLabel
+    );
   }
 
   if (authLoading) {
@@ -269,10 +295,7 @@ function App() {
     );
   }
 
-  if (planLoading && (
-    (isHouseholdToolPath(currentPath) && !householdToolsEnabled)
-    || currentPath === '/finance'
-  )) {
+  if (planLoading && shouldWaitForPlanOnRoute(currentPath, { householdToolsEnabled })) {
     return (
       <>
         <OfflineBanner isOnline={isOnline} />
@@ -304,132 +327,71 @@ function App() {
   ) : null;
 
   if (!currentProject) {
+    const activeToolRoute = getAuthenticatedToolRoute(currentPath);
+    const ActiveToolShell = activeToolRoute ? TOOL_SHELL_BY_ID[activeToolRoute.id] : null;
+    const toolAccess = resolveAuthenticatedToolAccess(activeToolRoute, {
+      householdToolsEnabled,
+      canUseItilQuiz,
+      canUseFinancePlanner,
+    });
+    const toolShellProps = {
+      currentUserId: user.id,
+      userEmail: user.email,
+      onGoToProjects: openProjectSelector,
+      onSignOut: signOut,
+      accentTheme,
+      onAccentThemeChange: setAccentTheme,
+    };
+
+    let pageContent = null;
+    if (activeToolRoute && ActiveToolShell) {
+      if (toolAccess.allowed) {
+        pageContent = renderLazyPage(<ActiveToolShell {...toolShellProps} />, activeToolRoute.loadingLabel);
+      } else if (toolAccess.deniedKind === 'household') {
+        pageContent = (
+          <HouseholdToolUnavailable
+            onGoToProjects={openProjectSelector}
+            toolName={currentFeature?.label || 'This tool'}
+          />
+        );
+      } else {
+        pageContent = (
+          <PrivateToolUnavailable
+            onGoToProjects={openProjectSelector}
+            toolName={currentFeature?.label || 'This tool'}
+          />
+        );
+      }
+    } else if (currentPath !== '/') {
+      pageContent = <RouteNotFound onGoToProjects={openProjectSelector} path={currentPath} />;
+    } else {
+      pageContent = renderLazyPage(
+        <ProjectSelector
+          onSelectProject={(project) => {
+            setCurrentProject(project);
+            saveLastProject(project);
+            navigateToPath('/');
+          }}
+          onOpenTrack={() => navigateToPath('/track')}
+          onOpenShopping={() => householdToolsEnabled && navigateToPath('/shopping')}
+          onOpenMeals={() => householdToolsEnabled && navigateToPath('/meals')}
+          onOpenBaby={() => householdToolsEnabled && navigateToPath('/baby')}
+          onOpenHabits={() => householdToolsEnabled && navigateToPath('/habits')}
+          onOpenWeight={() => householdToolsEnabled && navigateToPath('/weight')}
+          onOpenItilQuiz={() => canUseItilQuiz && navigateToPath('/itil-quiz')}
+          onOpenFinance={() => canUseFinancePlanner && navigateToPath('/finance')}
+          accentTheme={accentTheme}
+          onAccentThemeChange={setAccentTheme}
+        />,
+        'Loading projects...'
+      );
+    }
+
     return (
       <>
         <OfflineBanner isOnline={isOnline} />
         {updateNotice}
-        {currentPath === '/track'
-          ? renderLazyPage(
-              <AuthenticatedTrackShell
-                currentUserId={user.id}
-                userEmail={user.email}
-                onGoToProjects={openProjectSelector}
-                onSignOut={signOut}
-                accentTheme={accentTheme}
-                onAccentThemeChange={setAccentTheme}
-              />,
-              'Loading Timesheet...'
-            )
-          : currentPath === '/itil-quiz'
-            ? canUseItilQuiz
-              ? renderLazyPage(
-                  <AuthenticatedItilQuizShell
-                    currentUserId={user.id}
-                    userEmail={user.email}
-                    onGoToProjects={openProjectSelector}
-                    onSignOut={signOut}
-                    accentTheme={accentTheme}
-                    onAccentThemeChange={setAccentTheme}
-                  />,
-                  'Loading ITIL Quiz...'
-                )
-              : <PrivateToolUnavailable onGoToProjects={openProjectSelector} toolName={currentFeature?.label || 'This tool'} />
-          : currentPath === '/finance'
-            ? canUseFinancePlanner
-              ? renderLazyPage(
-                  <AuthenticatedFinancePlannerShell
-                    currentUserId={user.id}
-                    userEmail={user.email}
-                    onGoToProjects={openProjectSelector}
-                    onSignOut={signOut}
-                    accentTheme={accentTheme}
-                    onAccentThemeChange={setAccentTheme}
-                  />,
-                  'Loading Financial Planner...'
-                )
-              : <PrivateToolUnavailable onGoToProjects={openProjectSelector} toolName={currentFeature?.label || 'This tool'} />
-          : currentPath === '/shopping' && householdToolsEnabled
-            ? renderLazyPage(
-                <AuthenticatedShoppingShell
-                  currentUserId={user.id}
-                  userEmail={user.email}
-                  onGoToProjects={openProjectSelector}
-                  onSignOut={signOut}
-                  accentTheme={accentTheme}
-                  onAccentThemeChange={setAccentTheme}
-                />,
-                'Loading Shopping List...'
-              )
-            : currentPath === '/meals' && householdToolsEnabled
-              ? renderLazyPage(
-                  <AuthenticatedMealPlannerShell
-                    currentUserId={user.id}
-                    userEmail={user.email}
-                    onGoToProjects={openProjectSelector}
-                    onSignOut={signOut}
-                    accentTheme={accentTheme}
-                    onAccentThemeChange={setAccentTheme}
-                  />,
-                  'Loading Meal Planner...'
-                )
-              : currentPath === '/baby' && householdToolsEnabled
-                ? renderLazyPage(
-                    <AuthenticatedBabyShell
-                      currentUserId={user.id}
-                      userEmail={user.email}
-                      onGoToProjects={openProjectSelector}
-                      onSignOut={signOut}
-                      accentTheme={accentTheme}
-                      onAccentThemeChange={setAccentTheme}
-                    />,
-                    'Loading Baby...'
-                  )
-                : currentPath === '/habits' && householdToolsEnabled
-                  ? renderLazyPage(
-                      <AuthenticatedHabitsShell
-                        currentUserId={user.id}
-                        userEmail={user.email}
-                        onGoToProjects={openProjectSelector}
-                        onSignOut={signOut}
-                        accentTheme={accentTheme}
-                        onAccentThemeChange={setAccentTheme}
-                      />,
-                      'Loading Habits...'
-                    )
-                  : currentPath === '/weight' && householdToolsEnabled
-                    ? renderLazyPage(
-                        <AuthenticatedWeightShell
-                          currentUserId={user.id}
-                          userEmail={user.email}
-                          onGoToProjects={openProjectSelector}
-                          onSignOut={signOut}
-                          accentTheme={accentTheme}
-                          onAccentThemeChange={setAccentTheme}
-                        />,
-                        'Loading Weight Tracker...'
-                      )
-                    : isHouseholdToolPath(currentPath)
-                      ? <HouseholdToolUnavailable onGoToProjects={openProjectSelector} toolName={currentFeature?.label || 'This tool'} />
-            : renderLazyPage(
-                <ProjectSelector
-                  onSelectProject={(project) => {
-                    setCurrentProject(project);
-                    saveLastProject(project);
-                    navigateToPath('/');
-                  }}
-                  onOpenTrack={() => navigateToPath('/track')}
-                  onOpenShopping={() => householdToolsEnabled && navigateToPath('/shopping')}
-                  onOpenMeals={() => householdToolsEnabled && navigateToPath('/meals')}
-                  onOpenBaby={() => householdToolsEnabled && navigateToPath('/baby')}
-                  onOpenHabits={() => householdToolsEnabled && navigateToPath('/habits')}
-                  onOpenWeight={() => householdToolsEnabled && navigateToPath('/weight')}
-                  onOpenItilQuiz={() => canUseItilQuiz && navigateToPath('/itil-quiz')}
-                  onOpenFinance={() => canUseFinancePlanner && navigateToPath('/finance')}
-                  accentTheme={accentTheme}
-                  onAccentThemeChange={setAccentTheme}
-                />,
-                'Loading projects...'
-              )}
+        {pageContent}
         <CheckoutToast status={checkoutStatus} />
         <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />
       </>
