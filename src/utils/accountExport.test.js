@@ -42,6 +42,11 @@ function mockSupabase(fixtures = {}, errors = {}, transportRowCap = 2) {
   const calls = [];
   const supabase = createClient('https://export-fixture.supabase.co', 'fixture-key', {
     auth: { persistSession: false, autoRefreshToken: false },
+    realtime: { transport: class UnexpectedWebSocket {
+      constructor() {
+        throw new Error('Account export tests use the REST transport only.');
+      }
+    } },
     global: { fetch: async (input) => {
       const url = new URL(input);
       const name = url.pathname.split('/').at(-1);
