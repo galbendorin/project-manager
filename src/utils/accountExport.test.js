@@ -38,7 +38,7 @@ async function request(handler, options = {}) {
 }
 
 // Use the real Supabase query builder while keeping the two accounts and all data synthetic.
-function mockSupabase(fixtures = {}, errors = {}, transportRowCap = 2) {
+function mockSupabase(fixtures = {}, errors = {}, canRead = () => true) {
   const calls = [];
   const supabase = createClient('https://export-fixture.supabase.co', 'fixture-key', {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -47,10 +47,11 @@ function mockSupabase(fixtures = {}, errors = {}, transportRowCap = 2) {
         throw new Error('Account export tests use the REST transport only.');
       }
     } },
-    global: { fetch: async (input) => {
+    global: { headers: { Authorization: 'Bearer fixture-token' }, fetch: async (input, { headers }) => {
       const url = new URL(input);
       const name = url.pathname.split('/').at(-1);
       const query = url.searchParams;
+      assert.equal(new Headers(headers).get('authorization'), 'Bearer fixture-token');
       calls.push({ name, query });
       const error = errors[name];
       if (error) return Response.json({ code: error, message: 'private database detail' }, { status: 400 });
@@ -63,17 +64,19 @@ function mockSupabase(fixtures = {}, errors = {}, transportRowCap = 2) {
       const sortKey = query.get('order').split('.')[0];
       const cursor = query.getAll(sortKey).find((filter) => filter.startsWith('gt.'))?.slice(3) ?? '';
       const rows = (fixtures[name] || [])
+        .filter((row) => canRead(name, row))
         .filter((row) => (join ? row.export_owner?.user_id : row[ownerKey]) === user.id && row[sortKey] > cursor)
         .sort((left, right) => left[sortKey].localeCompare(right[sortKey]))
-        .slice(0, Math.min(transportRowCap, Number(query.get('limit'))));
+        .slice(0, Math.min(2, Number(query.get('limit'))));
       return Response.json(rows);
     } },
   });
   return { supabase, calls };
 }
 
-function testHandler(overrides = {}) {
+function testHandler({ supabase, ...overrides } = {}) {
   return createAccountHandler({ handleExport: createAccountExportHandler({
+    getSupabaseForUser: () => supabase,
     requireUser: async () => user,
     rateLimit: async () => ({ ok: true }),
     logError: () => {},
@@ -167,6 +170,43 @@ test('exports only the caller’s own rows and scoped children, including pages 
   }
   assert.match(calls.find(({ name }) => name === 'meal_plan_entries').query.get('select'), /!meal_plan_entries_week_id_fkey!inner/);
   assert.ok(calls.every(({ name }) => !['push_subscriptions', 'billing_checkout_sessions', 'project_member_invites'].includes(name)));
+});
+
+test('exports only currently accessible authored household rows through the caller-scoped client', async () => {
+  const babyProfile = { id: 'baby-a', user_id: user.id };
+  const { supabase, calls } = mockSupabase({
+    baby_profiles: [babyProfile],
+    baby_feed_entries: [{ id: 'feed-a', user_id: user.id }],
+    baby_sleep_entries: [{ id: 'sleep-a', export_owner: babyProfile }],
+    habit_entries: [{ id: 'habit-a', user_id: user.id }],
+    weight_entries: [{ id: 'personal-weight', user_id: user.id }],
+  }, {}, (name) => name === 'weight_entries' || activeMembership);
+  let activeMembership = true;
+  const handler = testHandler({
+    getSupabaseForUser: (req) => {
+      assert.equal(req.headers.authorization, 'Bearer fixture-token');
+      return supabase;
+    },
+  });
+  const download = () => request(handler, { headers: { authorization: 'Bearer fixture-token' } });
+  const householdTables = ['baby_profiles', 'baby_feed_entries', 'baby_sleep_entries', 'habit_entries'];
+  const active = (await download()).body();
+  for (const table of householdTables) assert.equal(active.data[table].length, 1);
+
+  activeMembership = false;
+  const revoked = (await download()).body();
+  for (const table of householdTables) assert.deepEqual(revoked.data[table], []);
+  assert.deepEqual(revoked.data.weight_entries.map(({ id }) => id), ['personal-weight']);
+  assert.deepEqual(revoked.unavailableTables, []);
+  assert.ok(calls.some(({ name, query }) => (
+    name === 'baby_sleep_entries' && query.get('export_owner.user_id') === `eq.${user.id}`
+  )));
+});
+
+test('fails closed when the caller-scoped export client is unavailable', async () => {
+  const result = await request(testHandler());
+  assert.equal(result.res.statusCode, 503);
+  assert.equal(result.headers.get('content-disposition'), undefined);
 });
 
 test('optional missing tables and their dependent children are reported without dropping other data', async () => {

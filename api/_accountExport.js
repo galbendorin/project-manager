@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { applyApiCors, getAdminSupabase, requireAuthenticatedUser } from './_auth.js';
+import { applyApiCors, getUserSupabase, requireAuthenticatedUser } from './_auth.js';
 import { logServerError, recordServerMetric } from './_observability.js';
 import { checkRateLimit, getClientIp, sendRateLimitResponse } from './_rateLimit.js';
 import {
@@ -103,7 +103,7 @@ function* responseChunks(body) {
 }
 
 export function createAccountExportHandler({
-  supabase = getAdminSupabase(),
+  getSupabaseForUser = getUserSupabase,
   requireUser = requireAuthenticatedUser,
   rateLimit = checkRateLimit,
   logError = logServerError,
@@ -134,6 +134,9 @@ export function createAccountExportHandler({
         return sendRateLimitResponse(res, limit, 'Too many downloads. Please try again later.');
       }
 
+      // An author ID can outlive a shared-space membership. Keep RLS active
+      // for both the owned rows and embedded parent records.
+      const supabase = getSupabaseForUser(req);
       if (!supabase) return res.status(503).json({ error: 'Data downloads are temporarily unavailable.' });
 
       const data = await collectAccountData(supabase, user.id);
