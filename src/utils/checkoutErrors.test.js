@@ -2,18 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getCheckoutErrorMessage } from './checkoutErrors.js';
 
-test('getCheckoutErrorMessage guides users to Billing & Plan when checkout returns HTTP 409 already_subscribed', () => {
+test('getCheckoutErrorMessage guides users to Account & Billing when checkout returns HTTP 409 already_subscribed', () => {
   const err = new Error('Billing is already active on this account. Open the billing screen to manage your subscription instead of starting a new checkout.');
   err.status = 409;
 
   assert.equal(
     getCheckoutErrorMessage(err),
-    'Your account already has a subscription or pending payment on file. Open Billing & Plan from your account menu to manage or update your payment method instead of starting a new checkout.'
+    'Your account already has a subscription or pending payment on file. Open Account & Billing to manage or update your payment method.'
   );
 
   assert.equal(
     getCheckoutErrorMessage(new Error('already_subscribed')),
-    'Your account already has a subscription or pending payment on file. Open Billing & Plan from your account menu to manage or update your payment method instead of starting a new checkout.'
+    'Your account already has a subscription or pending payment on file. Open Account & Billing to manage or update your payment method.'
   );
 });
 

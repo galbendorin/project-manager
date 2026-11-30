@@ -17,7 +17,7 @@ export function getCheckoutErrorMessage(error) {
     || normalized.includes('already_subscribed')
     || normalized.includes('billing is already active on this account')
   ) {
-    return 'Your account already has a subscription or pending payment on file. Open Billing & Plan from your account menu to manage or update your payment method instead of starting a new checkout.';
+    return 'Your account already has a subscription or pending payment on file. Open Account & Billing to manage or update your payment method.';
   }
 
   if (status === 429 || normalized.includes('too many checkout attempts')) {

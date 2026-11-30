@@ -36,9 +36,8 @@ const Header = ({
   const baselineMenuRef = useRef(null);
   const [showBaselineMenu, setShowBaselineMenu] = useState(false);
   const [baselineMenuStyle, setBaselineMenuStyle] = useState({ top: 0, left: 0 });
-  const { canBaseline, canExport, canImport, hasTabAccess, isPaid } = usePlan();
+  const { canBaseline, canExport, canImport, hasTabAccess } = usePlan();
   const isTimesheetTab = activeTab === 'timesheets';
-  const showBillingButton = Boolean(onOpenBilling) && !isPaid;
 
   const updateBaselineMenuPosition = useCallback(() => {
     if (typeof window === 'undefined' || !baselineButtonRef.current) return;
@@ -191,6 +190,15 @@ const Header = ({
           count={moduleCount}
           className="min-w-0"
         />
+        {onOpenBilling && (
+          <button
+            type="button"
+            onClick={onOpenBilling}
+            className="pm-subtle-button ml-auto min-h-[44px] shrink-0 rounded-lg px-3 text-xs font-semibold lg:ml-1 lg:min-h-8"
+          >
+            Account &amp; Billing
+          </button>
+        )}
       </div>
       
       <div className="w-full lg:w-auto overflow-x-auto no-scrollbar pb-1 -mb-1">
@@ -331,16 +339,6 @@ const Header = ({
           />
         )}
 
-        {/* Billing / Upgrade button */}
-        {showBillingButton && (
-          <button
-            onClick={onOpenBilling}
-            className="shrink-0 text-[11px] font-medium text-slate-500 border border-slate-200 hover:border-slate-300 hover:bg-slate-50 px-2.5 py-1.5 rounded-md transition-all"
-            title="Billing & plan"
-          >
-            Billing
-          </button>
-        )}
         </div>
       </div>
     </header>

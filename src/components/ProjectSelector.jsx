@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
@@ -21,6 +21,9 @@ import { getStoredProjectTab } from '../utils/projectTabMemory';
 import { getProjectHomeLaunchFeatures } from '../utils/featureRegistry';
 import { canAccessItilQuiz } from '../utils/itilQuizAccess';
 import { useProjectHomeLoading } from '../hooks/useProjectHomeLoading';
+
+const BillingScreen = lazy(() => import('./BillingScreen'));
+const PricingPage = lazy(() => import('./PricingPage'));
 
 const PROJECT_TAB_LABEL_BY_ID = new Map(TABS.map((tab) => [tab.id, tab.label]));
 
@@ -65,6 +68,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
   const [createError, setCreateError] = useState('');
   const [sampleProjectError, setSampleProjectError] = useState('');
   const [shareProjectId, setShareProjectId] = useState(null);
+  const [accountPanel, setAccountPanel] = useState(null);
   const [storedLastProject, setStoredLastProject] = useState(() => loadLastProject());
   const supportsIsDemoRef = useRef(true);
   const supportsProjectMembersRef = useRef(true);
@@ -304,7 +308,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
       <div className="flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
         <div className="mx-auto max-w-7xl">
           <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)]">
-            <aside className="lg:sticky lg:top-6 lg:self-start">
+            <aside className="min-w-0 lg:sticky lg:top-6 lg:self-start">
               <div className="pm-workspace-panel rounded-[30px] p-5">
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
@@ -312,6 +316,13 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                     <PmWorkspaceLogo size="sm" />
                     <h1 className="mt-4 truncate text-[1.55rem] font-bold tracking-[-0.04em] text-slate-950">Your projects</h1>
                     <p className="mt-1 truncate text-sm text-slate-500">{user.email}</p>
+                    <button
+                      type="button"
+                      onClick={() => setAccountPanel('billing')}
+                      className="pm-subtle-button mt-3 inline-flex min-h-[44px] items-center rounded-xl px-3 text-sm font-semibold"
+                    >
+                      Account &amp; Billing
+                    </button>
                     <p className="mt-3 max-w-[22rem] text-sm leading-6 text-slate-500">
                       Keep projects, shared work, and weekly time in one calmer workspace.
                     </p>
@@ -641,6 +652,15 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
         onClose={() => setShareProjectId(null)}
         onMembershipChanged={fetchProjects}
       />
+      {accountPanel && (
+        <Suspense fallback={null}>
+          {accountPanel === 'billing' ? (
+            <BillingScreen onClose={() => setAccountPanel(null)} onOpenPricing={() => setAccountPanel('pricing')} />
+          ) : (
+            <PricingPage onClose={() => setAccountPanel(null)} />
+          )}
+        </Suspense>
+      )}
     </div>
   );
 };
