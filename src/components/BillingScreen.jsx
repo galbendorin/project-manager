@@ -190,7 +190,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
 
         {/* Header */}
         <div className="px-5 sm:px-8 pt-8 pb-4">
-          <h2 className="text-2xl font-bold text-gray-900">Billing & Plan</h2>
+          <h2 className="pr-8 text-2xl font-bold text-gray-900">Account &amp; Billing</h2>
           <p className="text-gray-500 mt-1 text-sm break-all">{user?.email}</p>
         </div>
 
