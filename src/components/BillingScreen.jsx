@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import AuthenticatedFooter from './AuthenticatedFooter';
+import AccountDeletionPanel from './AccountDeletionPanel';
 import { usePlan } from '../contexts/PlanContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -312,6 +313,8 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
               {exportState.message}
             </p>
           )}
+          {userId && <AccountDeletionPanel key={userId} isOnline={isOnline} onDownload={handleAccountExport}
+            downloadPending={exportState.status === 'loading'} />}
         </section>
 
         {/* Footer */}

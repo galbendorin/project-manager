@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
-import { supabase } from '../lib/supabase';
+import { clearDeletedAuthSession, supabase } from '../lib/supabase';
 import { clearAiSettings } from '../utils/aiSettings';
+import { clearDeletedAccountShoppingJournal } from '../utils/shoppingCreateJournal';
 import { startAuthBootstrap } from '../utils/authBootstrap';
 import { createShoppingDraftOwner } from '../utils/shoppingDraftOwner';
 import { createTaskCompletionSession } from '../utils/taskCompletionSession';
@@ -88,6 +89,8 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(initialOfflineUser);
   const [loading, setLoading] = useState(() => !initialOfflineUser);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => isPasswordRecoveryUrl());
+  const [accountDeletionNotice, setAccountDeletionNotice] = useState(null);
+  const deletedUserRef = useRef(null);
   const activeUserIdRef = useRef(initialOfflineUser?.id || null);
   const shoppingDraftOwnerRef = useRef(null);
   if (!shoppingDraftOwnerRef.current) {
@@ -133,7 +136,8 @@ export const AuthProvider = ({ children }) => {
     };
 
     const acceptSessionUser = (sessionUser) => {
-      if (!sessionUser || !isActive) return false;
+      if (!sessionUser || !isActive || sessionUser.id === deletedUserRef.current) return false;
+      setAccountDeletionNotice(null);
       cachedOfflineUserRef.current = sessionUser;
       activeUserIdRef.current = sessionUser.id;
       setDraftOwner(sessionUser.id);
@@ -200,6 +204,7 @@ export const AuthProvider = ({ children }) => {
 
       onAuthStateChange: (event, session) => {
         if (!isActive) return;
+        if (session?.user?.id && session.user.id === deletedUserRef.current) return;
         const previousUserId = activeUserIdRef.current;
         // Revoke immediately, before asynchronous device cleanup and before
         // React can batch a subsequent sign-in to the same account.
@@ -310,6 +315,27 @@ export const AuthProvider = ({ children }) => {
     return { error };
   };
 
+  const finishAccountDeletion = (deletedUserId, reference) => {
+    deletedUserRef.current = deletedUserId;
+    if ((!activeUserIdRef.current || activeUserIdRef.current === deletedUserId)
+      && clearDeletedAuthSession(deletedUserId)) {
+      taskCompletionSessionRef.current.revoke({ clearPersisted: true, userId: deletedUserId });
+      setDraftOwner(null);
+      activeUserIdRef.current = null;
+      cachedOfflineUserRef.current = null;
+      clearAiSettings();
+      clearRecoveryUrl();
+      setIsPasswordRecovery(false);
+      setUser(null);
+      setAccountDeletionNotice({ reference, deviceCleanupFailed: false });
+    }
+    clearCachedOfflineUser(deletedUserId);
+    void Promise.all([clearOfflineDataForUser(deletedUserId), clearDeletedAccountShoppingJournal(deletedUserId)])
+      .catch(() => setAccountDeletionNotice(current => (
+        current?.reference === reference ? { ...current, deviceCleanupFailed: true } : current
+      )));
+  };
+
   const clearPasswordRecovery = async ({ signOutSession = false } = {}) => {
     setIsPasswordRecovery(false);
     clearRecoveryUrl();
@@ -346,6 +372,8 @@ export const AuthProvider = ({ children }) => {
     signUp,
     signIn,
     signOut,
+    finishAccountDeletion,
+    accountDeletionNotice,
     requestPasswordReset,
     resendVerificationEmail,
     updatePassword,

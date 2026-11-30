@@ -5,6 +5,7 @@ import { useCheckoutStatus, CheckoutToast } from './hooks/useCheckoutStatus.jsx'
 import OfflineBanner from './components/OfflineBanner';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useTodoSourceNavigation } from './hooks/useTodoSourceNavigation';
+import { readDeletionAttemptNotice } from './utils/deletionAttemptNotice';
 import { applyAccentTheme, loadAccentTheme, saveAccentTheme } from './utils/appearance';
 import {
   clearLastProject,
@@ -165,7 +166,7 @@ const getUserDisplayName = (user) => {
 };
 
 function App() {
-  const { user, loading: authLoading, signOut, isPasswordRecovery, taskCompletionSession } = useAuth();
+  const { user, loading: authLoading, signOut, isPasswordRecovery, taskCompletionSession, accountDeletionNotice } = useAuth();
   const {
     financeHouseholdAccess,
     financeToolsEnabled,
@@ -286,9 +287,23 @@ function App() {
   }
 
   if (!user || isPasswordRecovery) {
+    const unconfirmedDeletion = !user && !accountDeletionNotice ? readDeletionAttemptNotice() : null;
     return (
       <>
         <OfflineBanner isOnline={isOnline} />
+        {accountDeletionNotice && (
+          <div role="status" className="border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-950">
+            Your PM Workspace account was deleted.
+            {accountDeletionNotice.deviceCleanupFailed && (
+              <> Some data could not be cleared from this device. <a className="underline" href="/privacy-requests">Contact privacy support</a> with reference {accountDeletionNotice.reference}.</>
+            )}
+          </div>
+        )}
+        {unconfirmedDeletion && (
+          <div role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-center text-sm text-amber-950">
+            Account deletion is unconfirmed. If you can’t sign in, <a className="underline" href="/privacy-requests">contact privacy support</a> with reference <span className="break-all">{unconfirmedDeletion.reference}</span>.
+          </div>
+        )}
         {renderLazyPage(<AuthPage />, 'Loading sign in...')}
         <CheckoutToast status={checkoutStatus} />
       </>

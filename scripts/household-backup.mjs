@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-export const excludedTables = ['ai_generation_reservations', 'api_rate_limits', 'billing_checkout_sessions',
+export const excludedTables = ['account_deletion_requests', 'ai_generation_reservations', 'api_rate_limits', 'billing_checkout_sessions',
   'meal_ingredient_calorie_cache', 'push_subscriptions', 'user_profiles'];
 export const coveredTables = `baby_feed_entries baby_nappy_entries baby_profiles baby_sleep_blocks baby_sleep_entries baby_weight_entries
 finance_actual_entries finance_balance_snapshots finance_budget_items finance_categories finance_goals
