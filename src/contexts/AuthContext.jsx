@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { clearDeletedAuthSession, supabase } from '../lib/supabase';
 import { clearAiSettings } from '../utils/aiSettings';
 import { clearDeletedAccountShoppingJournal } from '../utils/shoppingCreateJournal';
+import { accountDeletedByStorageEvent, publishAccountDeletion } from '../utils/deletionAttemptNotice';
 import { startAuthBootstrap } from '../utils/authBootstrap';
 import { createShoppingDraftOwner } from '../utils/shoppingDraftOwner';
 import { createTaskCompletionSession } from '../utils/taskCompletionSession';
@@ -90,7 +91,7 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(() => !initialOfflineUser);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => isPasswordRecoveryUrl());
   const [accountDeletionNotice, setAccountDeletionNotice] = useState(null);
-  const deletedUserRef = useRef(null);
+  const deletedUsersRef = useRef(new Set());
   const activeUserIdRef = useRef(initialOfflineUser?.id || null);
   const shoppingDraftOwnerRef = useRef(null);
   if (!shoppingDraftOwnerRef.current) {
@@ -112,6 +113,45 @@ export const AuthProvider = ({ children }) => {
     setShoppingDraftScope(shoppingDraftOwnerRef.current.setOwner(userId));
   }, []);
 
+  const clearDeletedAccount = useCallback((deletedUserId, reference = null) => {
+    if (deletedUsersRef.current.has(deletedUserId)) return;
+    deletedUsersRef.current.add(deletedUserId);
+    const activeId = activeUserIdRef.current;
+    if (activeId === deletedUserId || (!activeId && (reference || cachedOfflineUserRef.current?.id === deletedUserId))) {
+      // The stored session may have switched before this tab receives its
+      // auth event. Revoke its old UI in either case, but keep the new session.
+      const clearedSession = clearDeletedAuthSession(deletedUserId);
+      if (activeId === deletedUserId || clearedSession) {
+        taskCompletionSessionRef.current.revoke({ clearPersisted: true, userId: deletedUserId });
+        setDraftOwner(null);
+        activeUserIdRef.current = null;
+        cachedOfflineUserRef.current = null;
+        if (clearedSession) {
+          clearAiSettings();
+          clearRecoveryUrl();
+          setAccountDeletionNotice({ reference, deviceCleanupFailed: false });
+        }
+        setIsPasswordRecovery(false);
+        setUser(null);
+      }
+    }
+    clearCachedOfflineUser(deletedUserId);
+    void Promise.all([clearOfflineDataForUser(deletedUserId), clearDeletedAccountShoppingJournal(deletedUserId)])
+      .catch(() => setAccountDeletionNotice(current => (
+        current?.reference === reference ? { ...current, deviceCleanupFailed: true } : current
+      )));
+  }, [setDraftOwner]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleStorage = event => {
+      const deletedUserId = accountDeletedByStorageEvent(event);
+      if (deletedUserId) clearDeletedAccount(deletedUserId);
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [clearDeletedAccount]);
+
   const normalizeFullName = (value) => {
     if (typeof value === 'string') return value.trim();
     if (value && typeof value === 'object' && typeof value.full_name === 'string') {
@@ -127,7 +167,7 @@ export const AuthProvider = ({ children }) => {
 
     const applyOfflineUser = () => {
       const cachedUser = cachedOfflineUserRef.current || loadCachedOfflineUser();
-      if (!cachedUser || !isActive) return false;
+      if (!cachedUser || !isActive || deletedUsersRef.current.has(cachedUser.id)) return false;
       cachedOfflineUserRef.current = cachedUser;
       activeUserIdRef.current = cachedUser.id;
       setDraftOwner(cachedUser.id);
@@ -136,7 +176,7 @@ export const AuthProvider = ({ children }) => {
     };
 
     const acceptSessionUser = (sessionUser) => {
-      if (!sessionUser || !isActive || sessionUser.id === deletedUserRef.current) return false;
+      if (!sessionUser || !isActive || deletedUsersRef.current.has(sessionUser.id)) return false;
       setAccountDeletionNotice(null);
       cachedOfflineUserRef.current = sessionUser;
       activeUserIdRef.current = sessionUser.id;
@@ -204,7 +244,7 @@ export const AuthProvider = ({ children }) => {
 
       onAuthStateChange: (event, session) => {
         if (!isActive) return;
-        if (session?.user?.id && session.user.id === deletedUserRef.current) return;
+        if (session?.user?.id && deletedUsersRef.current.has(session.user.id)) return;
         const previousUserId = activeUserIdRef.current;
         // Revoke immediately, before asynchronous device cleanup and before
         // React can batch a subsequent sign-in to the same account.
@@ -316,24 +356,8 @@ export const AuthProvider = ({ children }) => {
   };
 
   const finishAccountDeletion = (deletedUserId, reference) => {
-    deletedUserRef.current = deletedUserId;
-    if ((!activeUserIdRef.current || activeUserIdRef.current === deletedUserId)
-      && clearDeletedAuthSession(deletedUserId)) {
-      taskCompletionSessionRef.current.revoke({ clearPersisted: true, userId: deletedUserId });
-      setDraftOwner(null);
-      activeUserIdRef.current = null;
-      cachedOfflineUserRef.current = null;
-      clearAiSettings();
-      clearRecoveryUrl();
-      setIsPasswordRecovery(false);
-      setUser(null);
-      setAccountDeletionNotice({ reference, deviceCleanupFailed: false });
-    }
-    clearCachedOfflineUser(deletedUserId);
-    void Promise.all([clearOfflineDataForUser(deletedUserId), clearDeletedAccountShoppingJournal(deletedUserId)])
-      .catch(() => setAccountDeletionNotice(current => (
-        current?.reference === reference ? { ...current, deviceCleanupFailed: true } : current
-      )));
+    clearDeletedAccount(deletedUserId, reference);
+    publishAccountDeletion(deletedUserId);
   };
 
   const clearPasswordRecovery = async ({ signOutSession = false } = {}) => {

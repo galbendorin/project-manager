@@ -196,3 +196,42 @@ test('foreign or ambiguous Stripe customer data routes to support without cancel
   assert.equal(result.body.supportReason,'billing_review');
   assert.deepEqual(trace,['begin','stripe-read','release']);
 });
+
+test('a lost Checkout expiry response is reconciled without expiring the session twice', async () => {
+  const { handler, trace, mockStripe } = fixture({
+    billing: { ...emptyBilling, checkouts: [{ session:'cs_fixture', customer:null }] },
+  });
+  let status = 'open';
+  mockStripe.checkout = { sessions: {
+    retrieve: async id => ({ id, status, client_reference_id:user.id, metadata:{ supabase_user_id:user.id } }),
+    expire: async () => {
+      trace.push('stripe-expire');
+      status = 'expired';
+      throw new Error('acknowledgment lost');
+    },
+  } };
+  assert.equal((await send(handler)).body.code,'retry');
+  assert.equal(trace.includes('auth-delete'),false);
+  assert.equal((await send(handler)).body.code,'deleted');
+  assert.equal(trace.filter(value => value === 'stripe-expire').length,1);
+});
+
+test('a Checkout completed during expiration is reconciled as a new subscription on retry', async () => {
+  const { handler, trace, mockStripe } = fixture({
+    billing: { ...emptyBilling, checkouts: [{ session:'cs_fixture', customer:null }] },
+  });
+  let complete = false;
+  mockStripe.checkout = { sessions: {
+    retrieve: async id => ({ id, status:complete ? 'complete' : 'open',
+      customer:complete ? 'cus_fixture' : null, subscription:complete ? 'sub_fixture' : null,
+      client_reference_id:user.id, metadata:{ supabase_user_id:user.id } }),
+    expire: async () => {
+      complete = true;
+      throw new Error('checkout completed before expiration');
+    },
+  } };
+  assert.equal((await send(handler)).body.code,'retry');
+  assert.equal(trace.includes('auth-delete'),false);
+  assert.equal((await send(handler)).body.code,'deleted');
+  assert.equal(trace.filter(value => value === 'stripe-cancel').length,1);
+});

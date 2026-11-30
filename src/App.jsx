@@ -295,7 +295,7 @@ function App() {
           <div role="status" className="border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-950">
             Your PM Workspace account was deleted.
             {accountDeletionNotice.deviceCleanupFailed && (
-              <> Some data could not be cleared from this device. <a className="underline" href="/privacy-requests">Contact privacy support</a> with reference {accountDeletionNotice.reference}.</>
+              <> Some data could not be cleared from this device. <a className="underline" href="/privacy-requests">Contact privacy support</a>{accountDeletionNotice.reference && ` with reference ${accountDeletionNotice.reference}`}.</>
             )}
           </div>
         )}
