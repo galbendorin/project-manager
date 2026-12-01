@@ -77,6 +77,7 @@ test('maps role denial, seat cap, last-owner guard and household transfer failur
     ['member-remove', { organizationId, userId: actor.id },
       { error: { code: '23514', message: 'ORGANIZATION_LAST_OWNER_REQUIRED' } }, 409, 'last_owner'],
     ['assign-project', { targetOrgId: organizationId, projectId }, { code: 'household_project' }, 409, 'household_project'],
+    ['assign-project', { targetOrgId: organizationId, projectId }, { code: 'linked_plan_tasks' }, 409, 'linked_plan_tasks'],
   ]) {
     const { handler } = setup(options);
     const response = await send(handler, op, body);

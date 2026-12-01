@@ -281,6 +281,7 @@ test('an invite accepted concurrently with Auth deletion invalidates the approve
 async function applyOrganizationMigrations() {
   await db.exec(`alter table public.projects add column is_demo boolean not null default false,
     add column created_at timestamptz default now();
+    alter table public.manual_todos add column meta jsonb not null default '{}';
     create function public.get_or_create_user_profile(uuid) returns public.user_profiles language sql as
       $$ select p from public.user_profiles p where p.id = $1 $$;
     create function public.resolve_profile_access_plan(public.user_profiles, timestamptz) returns text language sql as
@@ -451,6 +452,29 @@ test('organisation operations integrate with guarded deletion and preserve perso
       await pending?.catch(() => {});
       await Promise.all([first.close(), second.close()]);
     }
+  });
+
+  await t.test('active plan links block transfer and historical return receipts do not', async () => {
+    const owner = await user(), projectId = await project(owner);
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Plan link workspace' });
+    const transfer = () => organizationOp(owner, 'assign-project', { organizationId, projectId });
+    const link = { projectId, taskId: 1 };
+    for (const [field, linked, returned] of [
+      ['tasks', [{ id: 1, originRef: link }], [{ id: 1, originRef: null }]],
+      ['registers', { actions: [{ projectPlanLink: link }] }, { actions: [{ projectPlanLastLink: link }] }],
+      ['tracker', [{ projectPlanLink: link }], [{ projectPlanLastLink: link }]],
+    ]) {
+      await query(`update projects set ${field}=$2::jsonb where id=$1`, [projectId, JSON.stringify(linked)]);
+      assert.equal((await transfer()).code, 'linked_plan_tasks', field);
+      assert.equal(await scalar('select organization_id from projects where id=$1', [projectId]), null);
+      await query(`update projects set ${field}=$2::jsonb where id=$1`, [projectId, JSON.stringify(returned)]);
+    }
+    const todoId = await scalar('insert into manual_todos(user_id,project_id,meta) values ($1,$2,$3::jsonb) returning id',
+      [owner, projectId, JSON.stringify({ projectPlanLink: link })]);
+    assert.equal((await transfer()).code, 'linked_plan_tasks');
+    await query('update manual_todos set meta=$2::jsonb where id=$1',
+      [todoId, JSON.stringify({ projectPlanLink: null, projectPlanLastLink: link })]);
+    assert.equal((await transfer()).code, 'ok');
   });
 
   await t.test('a household link waiting behind a project move is rejected after the move commits', { skip: !db.native }, async () => {

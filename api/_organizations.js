@@ -10,7 +10,8 @@ const ROLES = ['owner', 'admin', 'member', 'viewer'];
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CONFLICTS = ['seat_limit', 'last_owner', 'already_invited', 'already_member', 'project_already_assigned',
-  'household_project', 'shared_project', 'project_limit', 'project_task_limit', 'organization_has_projects', 'deletion_in_progress', 'conflict'];
+  'household_project', 'shared_project', 'linked_plan_tasks', 'project_limit', 'project_task_limit',
+  'organization_has_projects', 'deletion_in_progress', 'conflict'];
 const RESULT_STATUS = Object.freeze({
   ok: 200, forbidden: 403, email_not_verified: 403, not_found: 404, invalid_request: 400,
   ...Object.fromEntries(CONFLICTS.map(code => [code, 409])),

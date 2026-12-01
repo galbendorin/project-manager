@@ -180,6 +180,16 @@ begin
     if selected_project.is_demo or public.normalize_shopping_title(selected_project.name) = 'shopping list' then
       return jsonb_build_object('code', 'household_project');
     end if;
+    -- Personal promotion/return RPCs authorize through the legacy project
+    -- path. Preserve that recovery path while an active source link exists.
+    if jsonb_path_exists(selected_project.tasks, '$[*] ? (@.originRef != null)')
+      or jsonb_path_exists(selected_project.registers, '$.actions[*] ? (@.projectPlanLink != null)')
+      or jsonb_path_exists(selected_project.tracker, '$[*] ? (@.projectPlanLink != null)')
+      or exists (select 1 from public.manual_todos t where t.project_id = target_project_id
+        and t.meta->'projectPlanLink' <> 'null'::jsonb) then
+      return jsonb_build_object('code', 'linked_plan_tasks',
+        'error', 'Return linked tasks to their original source before moving this project.');
+    end if;
     if exists (select 1 from public.project_members m where m.project_id = target_project_id)
       or exists (select 1 from public.project_member_invites i where i.project_id = target_project_id
         and i.accepted_at is null and i.revoked_at is null)
