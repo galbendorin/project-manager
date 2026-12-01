@@ -4,14 +4,14 @@ import { logServerError, recordServerMetric } from './_observability.js';
 import { checkRateLimit, getClientIp, sendRateLimitResponse } from './_rateLimit.js';
 
 export const ORGANIZATION_OPERATIONS = Object.freeze([
-  'create', 'update', 'invite', 'accept-invites', 'member-role', 'member-remove', 'assign-project',
+  'create', 'update', 'invite', 'invite-revoke', 'accept-invites', 'member-role', 'member-remove', 'assign-project',
 ]);
 const ROLES = ['owner', 'admin', 'member', 'viewer'];
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CONFLICTS = ['seat_limit', 'last_owner', 'already_invited', 'already_member', 'project_already_assigned',
   'household_project', 'shared_project', 'linked_plan_tasks', 'project_limit', 'project_task_limit',
-  'organization_has_projects', 'deletion_in_progress', 'conflict'];
+  'organization_has_projects', 'organization_has_members', 'organization_has_billing', 'deletion_in_progress', 'conflict'];
 const RESULT_STATUS = Object.freeze({
   ok: 200, forbidden: 403, email_not_verified: 403, not_found: 404, invalid_request: 400,
   ...Object.fromEntries(CONFLICTS.map(code => [code, 409])),
@@ -32,6 +32,10 @@ function buildOrganizationInput(op, body) {
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (email.length > 320 || !EMAIL.test(email) || !ROLES.includes(body.role)) return null;
     return { organizationId, email, role: body.role };
+  }
+  if (op === 'invite-revoke') {
+    if (typeof body.inviteId !== 'string' || !UUID.test(body.inviteId)) return null;
+    return { organizationId, inviteId: body.inviteId };
   }
   if (op === 'assign-project') {
     if (typeof body.projectId !== 'string' || !UUID.test(body.projectId)) return null;

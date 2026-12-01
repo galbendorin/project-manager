@@ -42,6 +42,10 @@ export function useOrganizationWorkspaces({
       if (!updated?.some(entry => entry.organizationId === result.organizationId)) {
         setNotice('Organisation created. Reload Projects to open the workspace.');
       }
+    } else if (operation === 'update' && result.deleted) {
+      selectWorkspace(null);
+      setNotice('Organisation closed.');
+      await refreshMemberships();
     } else if (operation === 'assign-project') {
       await refreshProjects(true);
       if (!signal?.aborted && account.current === userId) refreshProjectCount();

@@ -15,6 +15,7 @@ on:
       - 'scripts/investigations/organizations-rls.test.mjs'
       - 'supabase/migrations/*_add_organizations.sql'
       - 'supabase/migrations/*_organization_operations.sql'
+      - 'supabase/migrations/*_organization_lifecycle.sql'
       - 'supabase/migrations/*_guarded_account_deletion.sql'
       - '.github/workflows/shopping-sql.yml'
   pull_request:
@@ -31,6 +32,7 @@ on:
       - 'scripts/investigations/organizations-rls.test.mjs'
       - 'supabase/migrations/*_add_organizations.sql'
       - 'supabase/migrations/*_organization_operations.sql'
+      - 'supabase/migrations/*_organization_lifecycle.sql'
       - 'supabase/migrations/*_guarded_account_deletion.sql'
       - '.github/workflows/shopping-sql.yml'
 

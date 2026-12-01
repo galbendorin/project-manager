@@ -36,7 +36,7 @@ const ORGANIZATION_ERRORS = {
   unavailable: 'Organisation settings are temporarily unavailable. Try again shortly.',
   unauthorized: 'Sign back in to manage this organisation.',
   forbidden: 'You no longer have permission to make this change.',
-  not_found: 'This member or project is no longer available. Refresh and try again.',
+  not_found: 'This item is no longer available. Review the updated list.',
   invalid_request: 'Check the details and try again.',
   rate_limited: 'Too many requests. Wait a moment and try again.',
   seat_limit: 'All seats are in use or reserved by pending invitations.',
@@ -49,7 +49,10 @@ const ORGANIZATION_ERRORS = {
   project_already_assigned: 'This project already belongs to an organisation.',
   project_limit: 'This organisation has reached its project limit.',
   project_task_limit: 'This project exceeds the task limit for this organisation’s plan.',
-  deletion_in_progress: 'Resolve the active account deletion request first.',
+  organization_has_projects: 'This organisation still has projects. Contact Privacy Requests for help if you need to preserve or transfer them.',
+  organization_has_members: 'Other members still have access. Hand over ownership before deleting your account.',
+  organization_has_billing: 'This organisation has billing records. Contact Privacy Requests for help closing it.',
+  deletion_in_progress: 'An account deletion is pending. Wait for the current attempt to finish before handing over or closing this organisation.',
   conflict: 'Something changed while saving. Review the latest details and try again.',
 };
 

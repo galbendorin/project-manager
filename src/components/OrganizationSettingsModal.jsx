@@ -22,7 +22,9 @@ function keepDialogFocus(event) {
   }
 }
 
-export default function OrganizationSettingsModal({ membership, userId, isOnline, projects, onClose, onSaved }) {
+export default function OrganizationSettingsModal({
+  membership, userId, isOnline, projects, organizationHasProjects, onClose, onSaved,
+}) {
   const organization = membership?.organization;
   const organizationId = membership?.organizationId;
   const actorRole = membership?.role;
@@ -33,6 +35,7 @@ export default function OrganizationSettingsModal({ membership, userId, isOnline
   const [moveProjectId, setMoveProjectId] = useState('');
   const [roleDrafts, setRoleDrafts] = useState({});
   const [removeMemberId, setRemoveMemberId] = useState(null);
+  const [confirmClose, setConfirmClose] = useState(false);
   const [notice, setNotice] = useState(null);
   const [working, setWorking] = useState(null);
   const [roster, setRoster] = useState({ loading: !creating, error: false, members: [], invites: [] });
@@ -95,25 +98,33 @@ export default function OrganizationSettingsModal({ membership, userId, isOnline
   const full = rosterReady && usedSeats >= organization?.seat_limit;
   const disabled = !isOnline || Boolean(working) || (!creating && !canManageOrganization(actorRole));
   const membersDisabled = disabled || !rosterReady;
+  const closing = working === 'close';
+  const canClose = rosterReady && roster.members.length === 1
+    && roster.members[0].user_id === userId && !organizationHasProjects;
 
   async function save(operation, input, success, reset = () => {}) {
     const signal = lifetime.current?.signal;
     if (disabled || submitting.current || !signal || signal.aborted) return;
     submitting.current = true;
-    setWorking(operation);
+    const closingOrganization = operation === 'update' && input.delete === true;
+    setWorking(closingOrganization ? 'close' : operation);
     setNotice(null);
     try {
       const result = await requestOrganizationOperation(supabase, userId, operation, input, signal);
       if (signal.aborted) return;
       if (result.code !== 'ok') {
         setNotice({ error: true, message: getOrganizationErrorMessage(result.code) });
-        if (['last_owner', 'not_found', 'seat_limit', 'conflict', 'forbidden'].includes(result.code)) await loadRoster(signal);
-        if (!signal.aborted && result.code === 'forbidden') await onSaved('access-changed', result, signal);
+        if (['last_owner', 'not_found', 'seat_limit', 'conflict', 'forbidden', 'organization_has_members'].includes(result.code)) {
+          await loadRoster(signal);
+        }
+        if (!signal.aborted && (result.code === 'forbidden' || (closingOrganization && result.code === 'unavailable'))) {
+          await onSaved('access-changed', result, signal);
+        }
         return;
       }
       reset();
       setNotice({ error: false, message: success });
-      if (['invite', 'member-role', 'member-remove'].includes(operation)) await loadRoster(signal);
+      if (['invite', 'invite-revoke', 'member-role', 'member-remove'].includes(operation)) await loadRoster(signal);
       if (!signal.aborted) await onSaved(operation, result, signal);
     } finally {
       submitting.current = false;
@@ -132,7 +143,7 @@ export default function OrganizationSettingsModal({ membership, userId, isOnline
     <dialog
       ref={dialogRef}
       aria-labelledby={`${dialogId}-title`}
-      onCancel={event => { event.preventDefault(); onClose(); }}
+      onCancel={event => { event.preventDefault(); if (!closing) onClose(); }}
       onKeyDown={keepDialogFocus}
       className="m-auto max-h-[calc(100dvh_-_1.5rem)] w-[calc(100%_-_1.5rem)] max-w-2xl overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-0 text-slate-950 shadow-xl backdrop:bg-slate-950/45"
     >
@@ -142,7 +153,7 @@ export default function OrganizationSettingsModal({ membership, userId, isOnline
             <h2 id={`${dialogId}-title`} className="text-lg font-semibold">{creating ? 'Create team workspace' : 'Organisation settings'}</h2>
             {organization && <p className="break-words text-sm text-slate-600">{organization.name}</p>}
           </div>
-          <button ref={closeRef} className={button} type="button" onClick={onClose}>Close</button>
+          <button ref={closeRef} className={button} type="button" onClick={onClose} disabled={closing}>Close</button>
         </div>
         {!isOnline && <p className="mt-2 text-sm font-medium text-amber-900" role="status">Reconnect to make changes.</p>}
         {notice && <p role={notice.error ? 'alert' : 'status'} className={`mt-2 rounded-xl p-3 text-sm ${notice.error ? 'bg-rose-50 text-rose-900' : 'bg-emerald-50 text-emerald-900'}`}>
@@ -273,6 +284,13 @@ export default function OrganizationSettingsModal({ membership, userId, isOnline
               {pendingInvites.map(invite => <li key={invite.id} className="flex flex-wrap items-center gap-2 px-3 py-3 text-sm">
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{invite.member_email}</span>
                 <span className="text-xs text-slate-600">{ORGANIZATION_ROLE_LABELS[invite.role]}</span>
+                {(invite.role !== 'owner' || actorRole === 'owner') && (
+                  <button className={button} type="button" disabled={membersDisabled}
+                    aria-label={`Revoke invitation for ${invite.member_email}`}
+                    onClick={() => void save('invite-revoke', { organizationId, inviteId: invite.id }, 'Invitation revoked.')}>
+                    Revoke
+                  </button>
+                )}
               </li>)}
             </ul> : rosterReady && <p className="text-sm text-slate-600">No pending invitations.</p>}
           </section>
@@ -299,6 +317,23 @@ export default function OrganizationSettingsModal({ membership, userId, isOnline
               </button>
             </> : <p className="text-sm text-slate-600">No personal projects are available to move.</p>}
           </form>
+          {actorRole === 'owner' && <section className={section} aria-labelledby={`${dialogId}-close-workspace`}>
+            <h3 id={`${dialogId}-close-workspace`} className="font-semibold">Close organisation</h3>
+            <p className="text-sm text-slate-600">
+              You can close a workspace when you are its only member and it has no projects or billing records.
+            </p>
+            {canClose && (confirmClose ? <div className="space-y-2 rounded-xl bg-rose-50 p-3 text-sm text-rose-900">
+              <p>This permanently closes the organisation and cancels any pending invitations.</p>
+              <div className="flex flex-wrap gap-2">
+                <button className={`${button} text-rose-800`} type="button" disabled={membersDisabled}
+                  onClick={() => void save('update', { organizationId, delete: true }, 'Organisation closed.')}>
+                  {closing ? 'Closing…' : 'Confirm closure'}
+                </button>
+                <button className={button} type="button" disabled={closing} onClick={() => setConfirmClose(false)}>Cancel</button>
+              </div>
+            </div> : <button className={`${button} text-rose-800`} type="button" disabled={membersDisabled}
+              onClick={() => setConfirmClose(true)}>Close organisation</button>)}
+          </section>}
         </>}
       </div>
     </dialog>
