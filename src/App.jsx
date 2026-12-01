@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, lazy, Suspense } from 'react';
 import { useAuth } from './contexts/AuthContext';
-import { usePlan } from './contexts/PlanContext';
+import { ProjectPlanProvider, usePlan } from './contexts/PlanContext';
 import { useCheckoutStatus, CheckoutToast } from './hooks/useCheckoutStatus.jsx';
 import OfflineBanner from './components/OfflineBanner';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -172,6 +172,9 @@ function App() {
     financeToolsEnabled,
     householdToolsEnabled,
     loading: planLoading,
+    organizationMemberships = [],
+    organizationMembershipsLoading = false,
+    organizationMembershipsUnavailable = false,
   } = usePlan();
   const checkoutStatus = useCheckoutStatus();
   const isOnline = useOnlineStatus();
@@ -253,8 +256,16 @@ function App() {
 
     const savedProject = loadLastProject();
     if (!savedProject?.id) return;
+    if (savedProject.organization_id) {
+      if (organizationMembershipsLoading || organizationMembershipsUnavailable) return;
+      if (!organizationMemberships.some(entry => entry.organizationId === savedProject.organization_id)) {
+        clearLastProject();
+        return;
+      }
+    }
     setCurrentProject(savedProject);
-  }, [currentPath, currentProject, hasPendingFinanceAccess, user]);
+  }, [currentPath, currentProject, hasPendingFinanceAccess, organizationMemberships,
+    organizationMembershipsLoading, organizationMembershipsUnavailable, user]);
 
   useEffect(() => {
     if (planLoading || currentPath !== '/finance' || !hasPendingFinanceAccess) return;
@@ -418,24 +429,26 @@ function App() {
       <OfflineBanner isOnline={isOnline} />
       {updateNotice}
       {renderLazyPage(
-        <MainApp
-          key={currentProject.id}
-          sourceNavigation={sourceNavigation.request}
-          onSourceNavigationHandled={sourceNavigation.clear}
-          onOpenSourceTodo={sourceNavigation.openSource}
-          project={currentProject}
-          currentUserId={user.id}
-          currentUserName={getUserDisplayName(user)}
-          accentTheme={accentTheme}
-          onAccentThemeChange={setAccentTheme}
-          isOnline={isOnline}
-          launchShortcut={currentPath === '/' ? launchShortcut : null}
-          onBackToProjects={() => {
-            setCurrentProject(null);
-            clearLastProject();
-            navigateToPath('/');
-          }}
-        />,
+        <ProjectPlanProvider project={currentProject}>
+          <MainApp
+            key={currentProject.id}
+            sourceNavigation={sourceNavigation.request}
+            onSourceNavigationHandled={sourceNavigation.clear}
+            onOpenSourceTodo={sourceNavigation.openSource}
+            project={currentProject}
+            currentUserId={user.id}
+            currentUserName={getUserDisplayName(user)}
+            accentTheme={accentTheme}
+            onAccentThemeChange={setAccentTheme}
+            isOnline={isOnline}
+            launchShortcut={currentPath === '/' ? launchShortcut : null}
+            onBackToProjects={() => {
+              setCurrentProject(null);
+              clearLastProject();
+              navigateToPath('/');
+            }}
+          />
+        </ProjectPlanProvider>,
         'Loading project...'
       )}
       <CheckoutToast status={checkoutStatus} />

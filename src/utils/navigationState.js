@@ -19,6 +19,7 @@ export const saveLastProject = (project) => {
   return writeLocalJson(LAST_PROJECT_KEY, {
     id: project.id,
     user_id: project.user_id,
+    organization_id: project.organization_id ?? null,
     name: project.name,
     created_at: project.created_at,
     updated_at: project.updated_at,

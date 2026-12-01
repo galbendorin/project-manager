@@ -14,6 +14,7 @@ on:
       - 'scripts/investigations/household-access-baseline.test.mjs'
       - 'scripts/investigations/organizations-rls.test.mjs'
       - 'supabase/migrations/*_add_organizations.sql'
+      - 'supabase/migrations/*_organization_operations.sql'
       - 'supabase/migrations/*_guarded_account_deletion.sql'
       - '.github/workflows/shopping-sql.yml'
   pull_request:
@@ -29,6 +30,7 @@ on:
       - 'scripts/investigations/household-access-baseline.test.mjs'
       - 'scripts/investigations/organizations-rls.test.mjs'
       - 'supabase/migrations/*_add_organizations.sql'
+      - 'supabase/migrations/*_organization_operations.sql'
       - 'supabase/migrations/*_guarded_account_deletion.sql'
       - '.github/workflows/shopping-sql.yml'
 

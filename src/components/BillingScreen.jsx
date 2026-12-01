@@ -17,7 +17,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
   const isOnline = useOnlineStatus();
   const { user } = useAuth();
   const userId = user?.id;
-  const { userProfile, effectivePlan, isAdmin } = usePlan();
+  const { userProfile, effectivePlan, isAdmin } = usePlan('personal');
 
   useEffect(() => () => {
     exportRequest.current?.abort();

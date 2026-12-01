@@ -6,6 +6,8 @@ import {
 } from '../utils/deletionAttemptNotice';
 
 const SUPPORT_REASONS = {
+  organization_last_owner: 'Promote another member to owner before deleting your account. If the workspace has no other members, close it first.',
+  organization_owned_data: 'This account owns organisation projects or billing records that must be preserved.',
   shared_contributions: 'This account has contributions or invitations tied to a shared space that needs to be preserved.',
   storage_objects: 'This account owns stored files that require a manual review.',
   storage_policy_review: 'The storage configuration needs a manual deletion review.',

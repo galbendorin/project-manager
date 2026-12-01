@@ -72,6 +72,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
   const [storedLastProject, setStoredLastProject] = useState(() => loadLastProject());
   const supportsIsDemoRef = useRef(true);
   const supportsProjectMembersRef = useRef(true);
+  const supportsOrganizationColumnRef = useRef(true);
   const inputRef = useRef(null);
 
   const normalizeProject = useCallback((project) => normalizeProjectRecord(project, user?.id), [user?.id]);
@@ -119,18 +120,20 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
     return { data: normalizeProject(data), error: null };
   }, [normalizeProject]);
 
-  const runProjectQuery = useCallback(async (includeIsDemo, includeMembers) => {
+  const runProjectQuery = useCallback(async (includeIsDemo, includeMembers, includeOrganization) => {
     const selectParts = ['id', 'user_id', 'name', includeIsDemo ? 'is_demo' : null, 'created_at', 'updated_at',
+      includeOrganization ? 'organization_id' : null,
       includeMembers ? 'project_members(id, user_id, member_email, role, invited_by_user_id, created_at)' : null].filter(Boolean);
     return supabase.from('projects').select(selectParts.join(', ')).order('updated_at', { ascending: false });
   }, []);
   const queryProjects = useCallback(async () => {
     let includeIsDemo = supportsIsDemoRef.current;
     let includeMembers = supportsProjectMembersRef.current;
+    let includeOrganization = supportsOrganizationColumnRef.current;
     let data = null;
     let error = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const response = await runProjectQuery(includeIsDemo, includeMembers);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const response = await runProjectQuery(includeIsDemo, includeMembers, includeOrganization);
       data = response.data;
       error = response.error;
       if (!error) break;
@@ -145,6 +148,11 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
         includeIsDemo = false;
         shouldRetry = true;
       }
+      if (includeOrganization && isMissingColumnError(error, 'organization_id')) {
+        supportsOrganizationColumnRef.current = false;
+        includeOrganization = false;
+        shouldRetry = true;
+      }
       if (!shouldRetry) break;
     }
     return { data, error };
@@ -152,7 +160,10 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
   const { projects, loading, loadingMessage, error: loadError, fetchProjects } = useProjectHomeLoading({
     userId: user?.id, queryProjects, normalizeProject,
   });
-  const accessSummary = useMemo(() => summarizeProjectAccess(projects, user?.id), [projects, user?.id]);
+  const accessSummary = useMemo(
+    () => summarizeProjectAccess(projects.filter(project => !project.organization_id), user?.id),
+    [projects, user?.id],
+  );
   const ownedSampleProject = useMemo(() => projects.find(project => project.isOwned && project.is_demo) || null, [projects]);
   const shareProject = useMemo(() => projects.find(project => project.id === shareProjectId) || null, [projects, shareProjectId]);
   const continueProject = useMemo(() => (

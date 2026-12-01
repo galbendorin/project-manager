@@ -36,6 +36,7 @@ function fixture({ path = '/shopping', pending = true, activation = Promise.reso
     ...appRouteManifest,
     useAuth: () => ({ user: { id: 'test-owner', email: 'owner@example.test' }, loading: false }),
     usePlan: () => ({ householdToolsEnabled: true, financeToolsEnabled: true, loading: false }),
+    ProjectPlanProvider: ({ children }) => children,
     useCheckoutStatus: () => null, useOnlineStatus: () => true,
     useTodoSourceNavigation: () => ({ request: null, error: '', openSource() {}, clear() {} }),
     OfflineBanner: () => null, CheckoutToast: () => null, AppStartupReady: () => null,

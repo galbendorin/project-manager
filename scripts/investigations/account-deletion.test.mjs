@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createShoppingTestDatabase } from './shopping-test-database.mjs';
 
 const db = await createShoppingTestDatabase();
@@ -275,4 +276,211 @@ test('an invite accepted concurrently with Auth deletion invalidates the approve
     await deleting;
     assert.equal(await scalar('select count(*)::int from project_members where project_id=$1',[space]),1);
   } finally { await writer.close(); }
+});
+
+async function applyOrganizationMigrations() {
+  await db.exec(`alter table public.projects add column is_demo boolean not null default false,
+    add column created_at timestamptz default now();
+    create function public.get_or_create_user_profile(uuid) returns public.user_profiles language sql as
+      $$ select p from public.user_profiles p where p.id = $1 $$;
+    create function public.resolve_profile_access_plan(public.user_profiles, timestamptz) returns text language sql as
+      $$ select ($1).plan $$;`);
+  const entitlementSource = await readFile(new URL('../sql/2026-04-18_harden_server_entitlements_and_checkout.sql', import.meta.url), 'utf8');
+  for (const name of ['normalize_shopping_title', 'plan_max_projects', 'plan_task_hard_limit']) {
+    await db.exec(entitlementSource.match(new RegExp(`create or replace function public\\.${name}\\([\\s\\S]*?\\$\\$;`))[0]);
+  }
+  for (const name of ['20261201181000_add_organizations.sql', '20261201190000_organization_operations.sql']) {
+    await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
+  }
+  await db.exec(`create trigger trg_projects_enforce_creation_quota before insert or update of user_id on public.projects
+    for each row execute function public.enforce_project_creation_quota();`);
+}
+
+const organizationSql = 'select public.manage_organization_v1($1,$2,$3::jsonb) as result';
+const organizationOp = (actor, op, payload = {}) => scalar(organizationSql, [actor, op, JSON.stringify(payload)]);
+async function sendOrganizationInvite(actor, organizationId, recipient, role = 'member') {
+  return organizationOp(actor, 'invite', { organizationId, email: email(recipient), role });
+}
+
+test('organisation operations integrate with guarded deletion and preserve personal access', async (t) => {
+  await applyOrganizationMigrations();
+
+  await t.test('personal accounts remain deletable and unknown dependants still fail closed', async () => {
+    const actor = await user();
+    assert.equal((await inspect(actor)).code, 'eligible');
+    await db.exec('create table public.unreviewed_org_link (organization_id uuid references public.organizations on delete cascade)');
+    try {
+      assert.equal((await inspect(actor)).supportReason, 'schema_review');
+    } finally {
+      await db.exec('drop table public.unreviewed_org_link');
+    }
+    const intent = await start(actor, (await inspect(actor)).scopeToken);
+    assert.equal((await mark(actor, intent.attemptId)).code, 'billing_verified');
+    await hardDelete(actor);
+  });
+
+  await t.test('only the service role can call the RPC and organisation creation is atomic', async () => {
+    assert.deepEqual(await query(`select r, has_function_privilege(r,'public.manage_organization_v1(uuid,text,jsonb)','EXECUTE') can_run
+      from unnest(array['anon','authenticated','service_role']) r order by r`), [
+      { r: 'anon', can_run: false }, { r: 'authenticated', can_run: false }, { r: 'service_role', can_run: true },
+    ]);
+    const owner = await user();
+    const org = await db.transaction(async session => {
+      await session.exec('set local role service_role');
+      return (await session.query(organizationSql, [owner, 'create', '{"name":"Team"}'])).rows[0].result;
+    });
+    assert.equal(org.role, 'owner');
+    assert.equal(await scalar('select role from organization_members where organization_id=$1 and user_id=$2', [org.organizationId, owner]), 'owner');
+  });
+
+  await t.test('roles, reserved seats, verification and ownership handover are enforced', async () => {
+    const owner = await user(), admin = await user(), viewer = await user(), outsider = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Delivery team' });
+    await query('update organizations set seat_limit=3 where id=$1', [organizationId]);
+    assert.equal((await organizationOp(outsider, 'update', { organizationId, name: 'No' })).code, 'forbidden');
+    assert.equal((await sendOrganizationInvite(owner, organizationId, admin, 'admin')).code, 'ok');
+    assert.equal((await sendOrganizationInvite(owner, organizationId, viewer, 'viewer')).code, 'ok');
+    assert.equal((await sendOrganizationInvite(owner, organizationId, outsider)).code, 'seat_limit');
+    await query('update auth.users set email_confirmed_at=null where id=$1', [viewer]);
+    assert.equal((await organizationOp(viewer, 'accept-invites')).code, 'email_not_verified');
+    await query('update auth.users set email_confirmed_at=now() where id=$1', [viewer]);
+    assert.equal((await organizationOp(viewer, 'accept-invites')).acceptedCount, 1);
+    assert.equal((await organizationOp(admin, 'accept-invites')).acceptedCount, 1);
+    assert.equal((await organizationOp(admin, 'accept-invites')).acceptedCount, 0);
+    assert.equal((await sendOrganizationInvite(admin, organizationId, outsider, 'owner')).code, 'forbidden');
+    assert.equal((await organizationOp(admin, 'member-role', { organizationId, userId: viewer, role: 'owner' })).code, 'forbidden');
+    assert.equal((await organizationOp(admin, 'member-remove', { organizationId, userId: owner })).code, 'forbidden');
+    assert.equal((await organizationOp(admin, 'update', { organizationId, delete: true })).code, 'forbidden');
+    assert.equal((await organizationOp(admin, 'update', { organizationId, name: 'Renamed' })).name, 'Renamed');
+    assert.equal((await sendOrganizationInvite(viewer, organizationId, outsider)).code, 'forbidden');
+    await assert.rejects(organizationOp(owner, 'member-remove', { organizationId, userId: owner }), /ORGANIZATION_LAST_OWNER_REQUIRED/);
+    assert.equal((await inspect(owner)).supportReason, 'organization_last_owner');
+    assert.equal((await start(owner, (await inspect(owner)).scopeToken)).code, 'support');
+    assert.equal((await organizationOp(owner, 'member-role', { organizationId, userId: admin, role: 'owner' })).code, 'ok');
+    const intent = await start(owner, (await inspect(owner)).scopeToken);
+    assert.equal(intent.code, 'started');
+    await mark(owner, intent.attemptId);
+    await query('insert into api_rate_limits(rate_key) values ($1)', [`organization:invite:${owner}:127.0.0.1`]);
+    await hardDelete(owner);
+    assert.equal(await scalar('select count(*)::int from api_rate_limits where rate_key=$1',
+      [`organization:invite:${owner}:127.0.0.1`]), 0);
+    assert.equal(await scalar("select count(*)::int from organization_members where organization_id=$1 and role='owner'", [organizationId]), 1);
+    assert.equal(await scalar('select name from organizations where id=$1', [organizationId]), 'Renamed');
+  });
+
+  await t.test('expired invites free seats and acceptance matches the verified account email', async () => {
+    const owner = await user(), expired = await user(), recipient = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Two seats' });
+    await query('update organizations set seat_limit=2 where id=$1', [organizationId]);
+    const { inviteId } = await sendOrganizationInvite(owner, organizationId, expired);
+    await query("update organization_invites set expires_at=now()-interval '1 day' where id=$1", [inviteId]);
+    assert.equal((await sendOrganizationInvite(owner, organizationId, recipient)).code, 'ok');
+    assert.equal((await organizationOp(expired, 'accept-invites')).acceptedCount, 0);
+    assert.equal((await organizationOp(recipient, 'accept-invites')).acceptedCount, 1);
+  });
+
+  await t.test('transfers protect household data, enforce the workspace plan, and retain manual tasks', async () => {
+    const owner = await user(), peer = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Operations' });
+    const transfer = projectId => organizationOp(owner, 'assign-project', { organizationId, projectId });
+    const shopping = await project(owner);
+    await query("update projects set name='Shopping List' where id=$1", [shopping]);
+    assert.equal((await transfer(shopping)).code, 'household_project');
+    await query("update projects set name='Family' where id=$1", [shopping]);
+    await query('insert into baby_profiles(user_id,household_project_id) values ($1,$2)', [owner, shopping]);
+    assert.equal((await transfer(shopping)).code, 'household_project');
+    const shared = await project(owner);
+    await invite(owner, peer, shared);
+    assert.equal((await transfer(shared)).code, 'shared_project');
+    const personal = await project(owner);
+    assert.equal((await organizationOp(peer, 'assign-project', { organizationId, projectId: personal })).code, 'forbidden');
+    await assert.rejects(db.transaction(async session => {
+      await session.query("select set_config('request.jwt.claim.sub',$1,true), set_config('pmw.organization_project_transfer',$2,true)", [owner, personal]);
+      await session.exec('set local role authenticated');
+      await session.query('update projects set organization_id=$1 where id=$2', [organizationId, personal]);
+    }), /PROJECT_ORGANIZATION_IMMUTABLE/);
+    await query("update user_profiles set plan='pro' where id=$1", [owner]);
+    await query('update projects set tasks=(select jsonb_agg(i) from generate_series(1,36) i) where id=$1', [personal]);
+    assert.equal((await transfer(personal)).code, 'project_task_limit');
+    await query("update organizations set plan='pro' where id=$1", [organizationId]);
+    await query('insert into manual_todos(user_id,project_id) values ($1,$2)', [owner, personal]);
+    assert.equal((await transfer(personal)).code, 'ok');
+    assert.equal((await transfer(personal)).code, 'ok');
+    assert.equal(await scalar('select organization_id from projects where id=$1', [personal]), organizationId);
+    assert.equal(await scalar('select count(*)::int from manual_todos where project_id=$1', [personal]), 1);
+    await sendOrganizationInvite(owner, organizationId, peer, 'owner');
+    await organizationOp(peer, 'accept-invites');
+    assert.equal((await inspect(owner)).supportReason, 'organization_owned_data');
+    assert.equal((await organizationOp(owner, 'update', { organizationId, delete: true })).code, 'organization_has_projects');
+
+    // The author still has both personal slots consumed by the other two projects.
+    await query("update user_profiles set plan='starter' where id=$1", [owner]);
+    const third = await project(owner);
+    await assert.rejects(project(owner), /PROJECT_QUOTA_EXCEEDED:3/);
+    assert.equal((await transfer(third)).code, 'ok');
+    await query("update organizations set plan='starter' where id=$1", [organizationId]);
+    assert.equal((await transfer(await project(owner))).code, 'ok');
+    assert.equal((await transfer(await project(owner))).code, 'project_limit');
+  });
+
+  await t.test('concurrent requests for the last seat commit at most one reservation', { skip: !db.native }, async () => {
+    const owner = await user(), firstUser = await user(), secondUser = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'One remaining seat' });
+    await query('update organizations set seat_limit=2 where id=$1', [organizationId]);
+    const first = await db.connection();
+    const second = await db.connection();
+    let pending;
+    try {
+      await first.query('begin');
+      const input = recipient => JSON.stringify({ organizationId, email: email(recipient), role: 'member' });
+      assert.equal((await first.query(organizationSql, [owner, 'invite', input(firstUser)])).rows[0].result.code, 'ok');
+      const { rows: [{ pid }] } = await second.query('select pg_backend_pid() as pid');
+      pending = second.query(organizationSql, [owner, 'invite', input(secondUser)]);
+      void pending.catch(() => {});
+      let waits = false;
+      for (let attempt = 0; attempt < 80 && !waits; attempt++) {
+        waits = await scalar("select wait_event_type = 'Lock' from pg_stat_activity where pid=$1", [pid]);
+        if (!waits) await delay(20);
+      }
+      assert.ok(waits, 'second seat reservation must wait for the organisation lock');
+      await first.query('commit');
+      assert.equal((await pending).rows[0].result.code, 'seat_limit');
+      assert.equal(await scalar('select count(*)::int from organization_invites where organization_id=$1', [organizationId]), 1);
+    } finally {
+      await first.query('rollback');
+      await pending?.catch(() => {});
+      await Promise.all([first.close(), second.close()]);
+    }
+  });
+
+  await t.test('a household link waiting behind a project move is rejected after the move commits', { skip: !db.native }, async () => {
+    const owner = await user(), projectId = await project(owner);
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Concurrent transfer' });
+    const mover = await db.connection();
+    const writer = await db.connection();
+    let pending;
+    try {
+      await mover.query('begin');
+      assert.equal((await mover.query(organizationSql, [
+        owner, 'assign-project', JSON.stringify({ organizationId, projectId }),
+      ])).rows[0].result.code, 'ok');
+      const { rows: [{ pid }] } = await writer.query('select pg_backend_pid() as pid');
+      pending = assert.rejects(writer.query('insert into baby_profiles(user_id,household_project_id) values ($1,$2)',
+        [owner, projectId]), /ORGANIZATION_PROJECT_LEGACY_LINK/);
+      void pending.catch(() => {});
+      let waits = false;
+      for (let attempt = 0; attempt < 80 && !waits; attempt++) {
+        waits = await scalar("select wait_event_type = 'Lock' from pg_stat_activity where pid=$1", [pid]);
+        if (!waits) await delay(20);
+      }
+      assert.ok(waits, 'new household link must wait for the project lock');
+      await mover.query('commit');
+      await pending;
+      assert.equal(await scalar('select count(*)::int from baby_profiles where household_project_id=$1', [projectId]), 0);
+    } finally {
+      await mover.query('rollback');
+      await pending?.catch(() => {});
+      await Promise.all([mover.close(), writer.close()]);
+    }
+  });
 });
