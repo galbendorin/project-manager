@@ -311,7 +311,7 @@ test('dispatches the trailing rewritten operation and rejects unsupported operat
   assert.deepEqual((await request(handler)).body(), { dispatched: true });
   assert.deepEqual((await request(handler, { query: { op: ['delete', 'export'] } })).body(), { dispatched: true });
   assert.equal(resolveAccountOp({ url: '/api/account?op=delete&op=export' }), 'export');
-  assert.equal((await request(handler, { query: { op: ['export', 'delete'] } })).res.statusCode, 404);
+  assert.equal((await request(handler, { query: { op: ['export', 'unsupported'] } })).res.statusCode, 404);
   assert.equal((await request(handler, { query: { op: 'unknown' } })).res.statusCode, 404);
 });
 

@@ -1,5 +1,6 @@
 import { applyApiCors } from './_auth.js';
 import defaultExportHandler from './_accountExport.js';
+import defaultDeletionHandler from './_accountDeletion.js';
 
 export function resolveAccountOp(req = {}) {
   const value = req.query?.op;
@@ -13,9 +14,11 @@ export function resolveAccountOp(req = {}) {
   }
 }
 
-export function createAccountHandler({ handleExport = defaultExportHandler } = {}) {
+export function createAccountHandler({ handleExport = defaultExportHandler, handleDeletion = defaultDeletionHandler } = {}) {
   return async function handleAccount(req, res) {
-    if (resolveAccountOp(req) === 'export') return handleExport(req, res);
+    const operation = resolveAccountOp(req);
+    if (operation === 'export') return handleExport(req, res);
+    if (operation === 'deletion-check' || operation === 'delete') return handleDeletion(req, res, operation);
     applyApiCors(req, res);
     if (req.method === 'OPTIONS') return res.status(200).end();
     return res.status(404).json({ error: 'Unknown account operation.' });

@@ -88,6 +88,14 @@
       "destination": "/api/account?op=export"
     },
     {
+      "source": "/api/account-deletion-check",
+      "destination": "/api/account?op=deletion-check"
+    },
+    {
+      "source": "/api/account-delete",
+      "destination": "/api/account?op=delete"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
