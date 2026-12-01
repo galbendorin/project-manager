@@ -96,6 +96,34 @@
       "destination": "/api/account?op=delete"
     },
     {
+      "source": "/api/organizations-create",
+      "destination": "/api/organizations?op=create"
+    },
+    {
+      "source": "/api/organizations-update",
+      "destination": "/api/organizations?op=update"
+    },
+    {
+      "source": "/api/organizations-invite",
+      "destination": "/api/organizations?op=invite"
+    },
+    {
+      "source": "/api/organizations-accept-invites",
+      "destination": "/api/organizations?op=accept-invites"
+    },
+    {
+      "source": "/api/organizations-member-role",
+      "destination": "/api/organizations?op=member-role"
+    },
+    {
+      "source": "/api/organizations-member-remove",
+      "destination": "/api/organizations?op=member-remove"
+    },
+    {
+      "source": "/api/organizations-assign-project",
+      "destination": "/api/organizations?op=assign-project"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

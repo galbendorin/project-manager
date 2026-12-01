@@ -9,7 +9,7 @@ export default function PricingPage({ onClose }) {
   const [billingCycle, setBillingCycle] = useState('annual');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const { effectivePlan, isAdmin, simulatedPlan } = usePlan();
+  const { effectivePlan, isAdmin, simulatedPlan } = usePlan('personal');
 
   const isCurrentlyPro = effectivePlan === 'pro' || effectivePlan === 'team';
   // Allow admin to test checkout when plan simulator is active

@@ -154,7 +154,9 @@ export function createAccountDeletionHandler({
 
       if (checkOnly) {
         const result = await manage('inspect');
-        return res.status(result.code === 'support' ? 200 : responseStatus[result.code] ?? 200).json(clientSummary(result));
+        const organizationBlocker = result.supportReason === 'organization_last_owner';
+        const status = result.code === 'support' && !organizationBlocker ? 200 : responseStatus[result.code] ?? 200;
+        return res.status(status).json(clientSummary(result));
       }
 
       const { email, scopeToken, acknowledgeShared, reference } = req.body || {};

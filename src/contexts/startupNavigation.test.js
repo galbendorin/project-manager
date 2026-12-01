@@ -76,7 +76,13 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     canUsePlatformAiFromProfile: planAccess.canUsePlatformAi,
     hasBillingSyncPending: () => false, shouldRefreshAfterFocus: focusRefresh ? shouldRefreshAfterFocus : () => false,
     loadCachedHouseholdAccess: () => cachedAccess, saveCachedHouseholdAccess() {},
-    supabase: { rpc: kind => ({ single: () => enqueue(kind) }), from: () => ({ select: () => ({ eq: () => enqueue('projects') }) }) },
+    supabase: {
+      rpc: kind => ({ single: () => enqueue(kind) }),
+      from: table => ({ select: () => ({ eq: () => {
+        const request = enqueue(table);
+        return Object.assign(request, { is: () => request });
+      } }) }),
+    },
   });
   const appSource = await readFile(new URL('../App.jsx', import.meta.url), 'utf8');
   const routing = appSource.slice(appSource.indexOf('function App() {'), appSource.indexOf('  const publicRoute = getPublicRoute(currentPath);'));
@@ -111,7 +117,8 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     signedOut() { auth = { user: null, loading: false }; },
     async resolveAccess(granted, profile = {}) {
       for (const request of requests.splice(0)) request.resolve(request.kind === 'projects'
-        ? { count: granted ? 1 : 0, error: null } : { data: request.kind === 'get_or_create_current_user_profile' ? profile : {}, error: null });
+        ? { count: granted ? 1 : 0, error: null }
+        : { data: request.kind === 'get_or_create_current_user_profile' ? profile : request.kind === 'organization_members' ? [] : {}, error: null });
       await tick();
     } };
 }
@@ -165,7 +172,7 @@ test('focus refresh stays invisible while pending and applies a confirmed licens
   f.window.dispatchEvent(new Event('focus')); f.document.dispatchEvent(new Event('visibilitychange'));
   f.settle();
   assert.equal(f.plan.effectivePlan, 'pro'); assert.equal(f.plan.loading, false);
-  assert.equal(f.requests.length, 3, 'focus and visibility share the existing refresh throttle');
+  assert.equal(f.requests.length, 4, 'focus and visibility share the existing refresh throttle');
   await f.resolveAccess(true, { id: 'owner', plan: 'starter', subscription_status: 'canceled' });
   f.settle(); assert.equal(f.plan.effectivePlan, 'starter'); assert.equal(f.plan.loading, false);
 });
@@ -209,6 +216,19 @@ test('an older profile refresh cannot restore access after a newer refresh denie
   for (const request of stale) request.resolve(request.kind === 'projects' ? { count: 9 } : { data: { id: 'owner', plan: 'pro' } });
   await tick(); f.settle();
   assert.equal(f.plan.effectivePlan, 'starter'); assert.equal(f.plan.hasSharedHouseholdProjectAccess, false);
+});
+
+test('a membership response for a previous account cannot enter the current plan context', async t => {
+  const f = await fixture(t);
+  f.settle(); f.signIn('owner'); f.settle();
+  const oldIndex = f.requests.findIndex(request => request.kind === 'organization_members');
+  const [old] = f.requests.splice(oldIndex, 1);
+  f.signIn('other'); f.settle();
+  await f.resolveAccess(false, { id: 'other', plan: 'starter' }); f.settle();
+  old.resolve({ data: [{ organization_id: 'old-workspace', role: 'owner', organizations: { id: 'old-workspace', plan: 'team' } }] });
+  await tick(); f.settle();
+  assert.equal(f.plan.organizationMemberships.length, 0);
+  assert.equal(f.plan.organizationMembershipsLoading, false);
 });
 
 test('AI usage acknowledgement and profile refresh share the latest-profile fence', async t => {

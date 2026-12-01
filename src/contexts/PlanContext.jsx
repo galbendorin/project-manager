@@ -13,6 +13,7 @@ import {
   PLAN_LIMITS,
   canAccessHouseholdTools as canAccessHouseholdToolsFromProfile,
   canUsePlatformAi as canUsePlatformAiFromProfile,
+  resolveOrganizationProjectPlan,
   resolveRealPlan,
 } from '../utils/planAccess';
 import { shouldRefreshAfterFocus } from '../utils/refreshThrottle';
@@ -26,11 +27,58 @@ import {
 } from '../utils/financeAccess';
 
 const PlanContext = createContext({});
+const OrganizationPlanContext = createContext(null);
+const EMPTY_ORGANIZATION_MEMBERSHIPS = Object.freeze([]);
 const HOUSEHOLD_PROJECT_NAME = 'Shopping List';
 const PROFILE_REFRESH_FRESHNESS_MS = 30_000;
 const FINANCE_ACCESS_REFRESH_MS = 5 * 60_000;
 
-export const usePlan = () => useContext(PlanContext);
+/** @param {'personal'} [scope] */
+export const usePlan = (scope) => {
+  const personal = useContext(PlanContext);
+  const organization = useContext(OrganizationPlanContext);
+  return scope === 'personal' ? personal : organization ?? personal;
+};
+
+export const ProjectPlanProvider = ({ project, children }) => {
+  const personal = useContext(PlanContext);
+  const value = useMemo(() => {
+    const organization = resolveOrganizationProjectPlan(project, personal.organizationMemberships);
+    if (!organization) return null;
+    const { plan, limits, isReadOnly } = organization;
+    return {
+      ...personal,
+      organization,
+      effectivePlan: plan,
+      limits,
+      isStarter: plan === 'starter',
+      isFree: plan === 'starter',
+      isPro: plan === 'pro',
+      isPaid: plan !== 'starter',
+      isReadOnly,
+      isTrialActive: false,
+      isTrialExpired: false,
+      willCancel: false,
+      isPastDue: false,
+      hasTabAccess: tabId => limits.fullAccessTabs === null || limits.fullAccessTabs.includes(tabId),
+      canExport: limits.canExport,
+      canImport: !isReadOnly && limits.canImport,
+      canBaseline: !isReadOnly && limits.canBaseline,
+      // AI billing and its usage counter remain tied to the signed-in account.
+      canUseAi: limits.canUseAi && personal.canUseAi,
+      canUseAiAssistant: limits.canUseAiAssistant && personal.canUseAiAssistant,
+      canUseAiReport: limits.canUseAi && personal.canUseAiReport,
+      canExportAiReport: limits.canExportAiReport && personal.canExportAiReport,
+      canUsePlatformAi: limits.canUseAi && personal.canUsePlatformAi,
+      aiReportsRemaining: limits.canUseAi ? personal.aiReportsRemaining : 0,
+      getTaskLimit: () => limits.maxTasksPerProject,
+      getTaskHardLimit: () => limits.maxTasksPerProject + limits.taskGrace,
+      isInTaskGrace: taskCount => taskCount >= limits.maxTasksPerProject
+        && taskCount < limits.maxTasksPerProject + limits.taskGrace,
+    };
+  }, [personal, project]);
+  return React.createElement(OrganizationPlanContext.Provider, { value }, children);
+};
 
 // ── Plan simulator options (admin only) ──────────────────────
 const SIMULATOR_OPTIONS = [
@@ -66,6 +114,7 @@ export const PlanProvider = ({ children }) => {
   const [financeAccessLoading, setFinanceAccessLoading] = useState(true);
   const [accessUserId, setAccessUserId] = useState(null);
   const [projectCount, setProjectCount] = useState(0);
+  const [organizationAccess, setOrganizationAccess] = useState(null);
   const [hasSharedHouseholdProjectAccess, setHasSharedHouseholdProjectAccess] = useState(false);
   const [financeHouseholdAccess, setFinanceHouseholdAccess] = useState(EMPTY_FINANCE_HOUSEHOLD_ACCESS);
   const lastExternalRefreshAtRef = useRef(0);
@@ -75,6 +124,7 @@ export const PlanProvider = ({ children }) => {
   const profileRequestRef = useRef(0);
   const householdAccessRequestRef = useRef(0);
   const projectCountRequestRef = useRef(0);
+  const organizationAccessRequestRef = useRef(0);
 
   // ── Plan simulator state (admin only) ───────────────────────
   const [simulatedPlan, setSimulatedPlan] = useState(null);
@@ -191,15 +241,46 @@ export const PlanProvider = ({ children }) => {
       setProjectCount(0);
       return;
     }
-    const { count } = await supabase
+    const buildQuery = () => supabase
       .from('projects')
       .select('id', { count: 'exact', head: true })
       .eq('user_id', userId);
-    if (session === accessSession.current && session.active && requestId === projectCountRequestRef.current) setProjectCount(count || 0);
+    let response = await buildQuery().is('organization_id', null);
+    if (['42703', 'PGRST204'].includes(response.error?.code) && response.error?.message?.includes('organization_id')) {
+      response = await buildQuery();
+    }
+    if (!response.error && session === accessSession.current && session.active && requestId === projectCountRequestRef.current) {
+      setProjectCount(response.count || 0);
+    }
+  }, [userId]);
+
+  const loadOrganizationMemberships = useCallback(async () => {
+    const session = accessSession.current;
+    if (!userId || session.userId !== userId || !session.active || globalThis.navigator?.onLine === false) return;
+    const requestId = ++organizationAccessRequestRef.current;
+    const current = () => session === accessSession.current && session.active && requestId === organizationAccessRequestRef.current;
+    try {
+      const { data, error } = await supabase.from('organization_members')
+        .select('organization_id,role,organizations(id,name,slug,plan,seat_limit)')
+        .eq('user_id', userId);
+      if (!current()) return;
+      if (error) {
+        const unavailable = !['42P01', 'PGRST205', 'PGRST200'].includes(error.code);
+        setOrganizationAccess({ userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable });
+        return;
+      }
+      const memberships = (data ?? [])
+        .filter(row => row.organizations?.id === row.organization_id && ['owner', 'admin', 'member', 'viewer'].includes(row.role))
+        .map(row => ({ organizationId: row.organization_id, role: row.role, organization: row.organizations }));
+      setOrganizationAccess({ userId, memberships, unavailable: false });
+    } catch {
+      if (current()) setOrganizationAccess({ userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable: true });
+    }
   }, [userId]);
 
   useEffect(() => {
     setAccessUserId(userId);
+    setOrganizationAccess(null);
     lastExternalRefreshAtRef.current = 0;
     if (!userId) {
       financeAccessRequestRef.current += 1;
@@ -222,9 +303,10 @@ export const PlanProvider = ({ children }) => {
     setFinanceAccessLoading(true);
     void loadProfile();
     void loadProjectCount();
+    void loadOrganizationMemberships();
     void loadHouseholdProjectAccess();
     void loadFinanceHouseholdAccess();
-  }, [loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadProfile, loadProjectCount, userId]);
+  }, [loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadOrganizationMemberships, loadProfile, loadProjectCount, userId]);
 
   const refreshProfileFromExternalChange = useCallback(({ force = false } = {}) => {
     if (!userId) return;
@@ -236,7 +318,8 @@ export const PlanProvider = ({ children }) => {
     void loadProfile();
     void loadHouseholdProjectAccess();
     void loadFinanceHouseholdAccess();
-  }, [userId, loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadProfile]);
+    void loadOrganizationMemberships();
+  }, [userId, loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadOrganizationMemberships, loadProfile]);
 
   useEffect(() => {
     if (!userId || typeof window === 'undefined') return undefined;
@@ -252,6 +335,7 @@ export const PlanProvider = ({ children }) => {
     };
 
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     let intervalId = null;
@@ -274,6 +358,7 @@ export const PlanProvider = ({ children }) => {
 
     return () => {
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
 
       if (intervalId) {
@@ -478,6 +563,11 @@ export const PlanProvider = ({ children }) => {
     effectivePlan,
     limits,
     projectCount,
+    organizationMemberships: organizationAccess?.userId === userId
+      ? organizationAccess.memberships : EMPTY_ORGANIZATION_MEMBERSHIPS,
+    organizationMembershipsLoading: Boolean(userId && organizationAccess?.userId !== userId),
+    organizationMembershipsUnavailable: organizationAccess?.userId === userId && organizationAccess.unavailable,
+    refreshOrganizationMemberships: loadOrganizationMemberships,
 
     // Plan booleans
     isStarter,
@@ -531,7 +621,7 @@ export const PlanProvider = ({ children }) => {
     setSimulatedPlan: isAdmin ? setSimulatedPlan : () => {},
     simulatorOptions: isAdmin ? SIMULATOR_OPTIONS : [],
   }), [
-    profile, loading, effectivePlan, limits, projectCount,
+    profile, loading, effectivePlan, limits, projectCount, organizationAccess, userId, loadOrganizationMemberships,
     isStarter, isFree, isPro, isPaid, isAdmin, isReadOnly,
     isTrialActive, isTrialExpired, trialDaysLeft,
     subscriptionEndsAt, willCancel, isPastDue,
