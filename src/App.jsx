@@ -32,6 +32,7 @@ import { hasPendingFinanceInvitation } from './utils/financeAccess';
 import TaskCompletionSessionOverlay from './components/TaskCompletionSessionOverlay';
 
 const AuthPage = lazy(() => import('./components/AuthPage'));
+const MfaChallengeScreen = lazy(() => import('./components/MfaChallengeScreen'));
 const LegalPage = lazy(() => import('./components/LegalPage'));
 const PublicPricingPage = lazy(() => import('./components/PublicPricingPage'));
 const ProjectSelector = lazy(() => import('./components/ProjectSelector'));
@@ -165,7 +166,9 @@ const getUserDisplayName = (user) => {
 };
 
 function App() {
-  const { user, loading: authLoading, signOut, isPasswordRecovery, taskCompletionSession } = useAuth();
+  const {
+    user, loading: authLoading, signOut, isPasswordRecovery, taskCompletionSession, mfaChallengeRequired, mfaChecking,
+  } = useAuth();
   const {
     financeHouseholdAccess,
     financeToolsEnabled,
@@ -285,11 +288,21 @@ function App() {
     );
   }
 
-  if (!user || isPasswordRecovery) {
+  if (isPasswordRecovery || (!user && !mfaChallengeRequired && !mfaChecking)) {
     return (
       <>
         <OfflineBanner isOnline={isOnline} />
         {renderLazyPage(<AuthPage />, 'Loading sign in...')}
+        <CheckoutToast status={checkoutStatus} />
+      </>
+    );
+  }
+
+  if (mfaChallengeRequired || mfaChecking) {
+    return (
+      <>
+        <OfflineBanner isOnline={isOnline} />
+        {renderLazyPage(<MfaChallengeScreen isOnline={isOnline} />, 'Checking sign-in security...')}
         <CheckoutToast status={checkoutStatus} />
       </>
     );

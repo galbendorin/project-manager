@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import AuthenticatedFooter from './AuthenticatedFooter';
 import { usePlan } from '../contexts/PlanContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -8,10 +8,13 @@ import { markBillingSyncPending } from '../utils/billingSync';
 import { TRIAL_OFFER_LABEL } from '../utils/trialOffer';
 import { supabase } from '../lib/supabase';
 
+const AccountSecurityPanel = lazy(() => import('./AccountSecurityPanel'));
+
 export default function BillingScreen({ onClose, onOpenPricing }) {
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalError, setPortalError] = useState('');
   const [exportState, setExportState] = useState({ status: 'idle', message: '' });
+  const [showSecurity, setShowSecurity] = useState(false);
   const exportRequest = useRef(null);
   const isOnline = useOnlineStatus();
   const { user } = useAuth();
@@ -312,6 +315,23 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
               {exportState.message}
             </p>
           )}
+        </section>
+
+        <section className="mx-5 mb-6 border-t border-slate-200 pt-5 sm:mx-8" aria-labelledby="account-security-heading">
+          <h3 id="account-security-heading" className="font-semibold text-gray-900">Account Security</h3>
+          <p className="mt-1 text-sm text-gray-600">Two-factor authentication with an authenticator app.</p>
+          <button type="button" aria-expanded={showSecurity} aria-controls="account-security-panel"
+            onClick={() => setShowSecurity(open => !open)}
+            className="pm-subtle-button mt-3 min-h-[44px] rounded-lg px-3 py-2 text-sm font-semibold">
+            {showSecurity ? 'Hide authenticator settings' : 'Manage authenticator'}
+          </button>
+          <div id="account-security-panel">
+            {showSecurity && userId && (
+              <Suspense fallback={<p role="status" className="mt-2 text-sm text-slate-600">Loading authenticator settings…</p>}>
+                <AccountSecurityPanel key={userId} userId={userId} isOnline={isOnline} />
+              </Suspense>
+            )}
+          </div>
         </section>
 
         {/* Footer */}
