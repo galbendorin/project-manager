@@ -11,6 +11,8 @@ on:
       - 'scripts/investigations/shopping-contribution-sql.test.mjs'
       - 'scripts/investigations/shopping-test-database.mjs'
       - 'scripts/investigations/household-access-baseline.test.mjs'
+      - 'scripts/investigations/organizations-rls.test.mjs'
+      - 'supabase/migrations/*_add_organizations.sql'
       - '.github/workflows/shopping-sql.yml'
   pull_request:
     paths:
@@ -22,6 +24,8 @@ on:
       - 'scripts/investigations/shopping-contribution-sql.test.mjs'
       - 'scripts/investigations/shopping-test-database.mjs'
       - 'scripts/investigations/household-access-baseline.test.mjs'
+      - 'scripts/investigations/organizations-rls.test.mjs'
+      - 'supabase/migrations/*_add_organizations.sql'
       - '.github/workflows/shopping-sql.yml'
 
 permissions:
@@ -57,3 +61,7 @@ jobs:
           PMW_NATIVE_POSTGRES_MODULE: ${{ runner.temp }}/pmw-sql-runtime/node_modules/embedded-postgres/dist/index.js
           Q08_REPAIR: '1'
         run: node --test scripts/investigations/household-access-baseline.test.mjs
+      - name: Verify organisation access and last-owner races
+        env:
+          PMW_NATIVE_POSTGRES_MODULE: ${{ runner.temp }}/pmw-sql-runtime/node_modules/embedded-postgres/dist/index.js
+        run: node --test scripts/investigations/organizations-rls.test.mjs
