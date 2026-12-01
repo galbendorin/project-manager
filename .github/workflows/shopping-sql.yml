@@ -10,7 +10,9 @@ on:
       - 'scripts/sql/**'
       - 'scripts/investigations/shopping-contribution-sql.test.mjs'
       - 'scripts/investigations/shopping-test-database.mjs'
+      - 'scripts/investigations/account-deletion.test.mjs'
       - 'scripts/investigations/household-access-baseline.test.mjs'
+      - 'supabase/migrations/*_guarded_account_deletion.sql'
       - '.github/workflows/shopping-sql.yml'
   pull_request:
     paths:
@@ -21,7 +23,9 @@ on:
       - 'scripts/sql/**'
       - 'scripts/investigations/shopping-contribution-sql.test.mjs'
       - 'scripts/investigations/shopping-test-database.mjs'
+      - 'scripts/investigations/account-deletion.test.mjs'
       - 'scripts/investigations/household-access-baseline.test.mjs'
+      - 'supabase/migrations/*_guarded_account_deletion.sql'
       - '.github/workflows/shopping-sql.yml'
 
 permissions:
@@ -48,6 +52,10 @@ jobs:
         env:
           PMW_NATIVE_POSTGRES_MODULE: ${{ runner.temp }}/pmw-sql-runtime/node_modules/embedded-postgres/dist/index.js
         run: node --test scripts/investigations/shopping-contribution-sql.test.mjs
+      - name: Verify guarded account deletion and invite races
+        env:
+          PMW_NATIVE_POSTGRES_MODULE: ${{ runner.temp }}/pmw-sql-runtime/node_modules/embedded-postgres/dist/index.js
+        run: node --test scripts/investigations/account-deletion.test.mjs
       - name: Reproduce deployed household access baseline
         env:
           PMW_NATIVE_POSTGRES_MODULE: ${{ runner.temp }}/pmw-sql-runtime/node_modules/embedded-postgres/dist/index.js

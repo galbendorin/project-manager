@@ -50,6 +50,28 @@ test('draft payloads and accepted identities survive a new connection without se
   assert.equal((await next.read('p', 'd')).state, 'accepted');
 });
 
+test('account deletion purges only the former owner’s drafts, accepted batches and queued operations', async t => {
+  const f = fixture(t), former = f.open();
+  await former.drafts.create(create);
+  await former.drafts.accept(target);
+  await former.create({ operationId: 'op', projectId: 'p', localId: 'local', desired: {} });
+  former.close();
+  f.setOwner('b');
+  const replacement = f.open();
+  await replacement.drafts.create(create);
+  await replacement.drafts.accept(target);
+  await replacement.create({ operationId: 'op', projectId: 'p', localId: 'local', desired: {} });
+  const cleanup = f.open({ userId: 'a', getCurrentUserId: () => 'a', includeDrafts: false });
+  await cleanup.clearDeletedAccountData();
+  assert.deepEqual(await cleanup.readAcceptedDrafts('p'), []);
+  assert.deepEqual(await cleanup.list(), []);
+  assert.equal((await replacement.drafts.read('p', 'd')).userId, 'b');
+  assert.equal((await replacement.drafts.listAccepted('p')).length, 1);
+  assert.equal((await replacement.list()).length, 1);
+  f.setOwner('a');
+  assert.equal(await f.open().drafts.read('p', 'd'), null);
+});
+
 test('repeated draft edits replace one current head without retaining each keystroke', async t => {
   const drafts = fixture(t).open().drafts;
   let record = await drafts.create(create);
