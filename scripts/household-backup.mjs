@@ -2,7 +2,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 export const excludedTables = ['account_deletion_requests', 'ai_generation_reservations', 'api_rate_limits', 'billing_checkout_sessions',
-  'meal_ingredient_calorie_cache', 'push_subscriptions', 'user_profiles'];
+  'meal_ingredient_calorie_cache', 'organization_invites', 'organization_members', 'organizations',
+  'push_subscriptions', 'user_profiles'];
 export const coveredTables = `baby_feed_entries baby_nappy_entries baby_profiles baby_sleep_blocks baby_sleep_entries baby_weight_entries
 finance_actual_entries finance_balance_snapshots finance_budget_items finance_categories finance_goals
 finance_household_members finance_month_reconciliation_lines finance_month_reconciliations finance_mortgages
@@ -36,7 +37,7 @@ export const inventoryQuery = `SELECT jsonb_agg(jsonb_build_object('name',c.reln
 export function scopeFor(table) {
   const cols = new Set(table.columns.map(c => c.name));
   const projects = '(SELECT id FROM selected_projects)';
-  if (table.name === 'projects') return 'user_id = (SELECT owner_id FROM scope)';
+  if (table.name === 'projects') return `user_id = (SELECT owner_id FROM scope)${cols.has('organization_id') ? ' AND organization_id IS NULL' : ''}`;
   if (table.name === 'profiles') return 'id = (SELECT owner_id FROM scope)';
   if (table.name === 'baby_sleep_entries') return 'baby_id IN (SELECT id FROM selected_baby_profiles)';
   if (table.name === 'task_eisenhower_preferences') return `user_id = (SELECT owner_id FROM scope) AND ((manual_todo_id IS NOT NULL AND manual_todo_id IN (SELECT id FROM selected_manual_todos)) OR (project_id IN ${projects}))`;

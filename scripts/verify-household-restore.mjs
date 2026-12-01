@@ -57,6 +57,15 @@ export async function verifyBackup(value, createDatabase) {
     for (const t of schema) {
       for (const c of t.constraints.filter(c=>c.kind==='f')) {
         const parentName = c.parent_schema === 'auth' && c.parent_table === 'users' ? 'identity_stubs' : c.parent_schema === 'public' ? c.parent_table : null;
+        if (t.name === 'projects' && parentName === 'organizations'
+          && c.columns.length === 1 && c.columns[0] === 'organization_id'
+          && c.parent_columns?.length === 1 && c.parent_columns[0] === 'id') {
+          // A household backup intentionally omits organisations. Enforce the
+          // personal scope instead of accepting a dangling organisation link.
+          await db.exec('ALTER TABLE public.projects ADD CHECK (organization_id IS NULL)');
+          relationships++;
+          continue;
+        }
         const parent = definition.get(parentName);
         if (!parent) throw new Error(`Missing relationship parent for ${t.name}`);
         if (c.columns.length !== c.parent_columns?.length) throw new Error('Invalid relationship arity');
