@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { guardMfaVerificationFetch } from '../utils/authMfa';
+import { createAuthSessionStorage, guardMfaVerificationFetch } from '../utils/authMfa';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -21,18 +21,17 @@ const createMissingSupabaseClient = () => new Proxy({}, {
 
 function createBrowserSupabase() {
   const storageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
+  const storage = createAuthSessionStorage(storageKey);
   const readStoredToken = () => {
-    if (typeof window === 'undefined') return undefined;
     try {
-      const value = window.localStorage.getItem(storageKey);
+      const value = storage.getItem(storageKey);
       return value ? JSON.parse(value).access_token : null;
     } catch {
-      // Supabase falls back to in-memory sessions when browser storage is denied.
       return undefined;
     }
   };
   return createClient(supabaseUrl, supabaseAnonKey, {
-    auth: { storageKey },
+    auth: { storageKey, storage },
     global: { fetch: guardMfaVerificationFetch((...args) => globalThis.fetch(...args), readStoredToken) },
   });
 }

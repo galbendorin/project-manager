@@ -29,6 +29,25 @@ export function sameMfaSession(left, right) {
   return Boolean(a.sub && a.session_id && a.sub === b.sub && a.session_id === b.session_id);
 }
 
+// Match Supabase's writable-browser-storage check. Both Auth and the
+// verification guard must use the same fallback when writes are denied.
+export function createAuthSessionStorage(storageKey, getStorage = () => globalThis.localStorage) {
+  try {
+    const storage = getStorage();
+    const probe = `${storageKey}-probe`;
+    storage.setItem(probe, '1');
+    storage.removeItem(probe);
+    return storage;
+  } catch {
+    const memory = new Map();
+    return {
+      getItem: key => memory.get(key) ?? null,
+      setItem: (key, value) => { memory.set(key, value); },
+      removeItem: key => { memory.delete(key); },
+    };
+  }
+}
+
 // GoTrue saves a successful verification response in its shared browser
 // session. Reject an old response before the SDK can republish that session.
 export function guardMfaVerificationFetch(fetchRequest, readStoredToken) {

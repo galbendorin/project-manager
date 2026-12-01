@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createClient } from '@supabase/supabase-js';
 import {
-  checkMfaChallengeRequired, disableTotpFactor, getMfaErrorMessage, getMfaInspectionKey, guardMfaVerificationFetch,
+  checkMfaChallengeRequired, createAuthSessionStorage, disableTotpFactor, getMfaErrorMessage, getMfaInspectionKey, guardMfaVerificationFetch,
   isTotpCode, listVerifiedTotpFactors, startTotpEnrollment, verifyTotpCode,
 } from './authMfa.js';
 
@@ -126,31 +126,43 @@ test('MFA verification transport blocks a response after account switch and forw
   assert.deepEqual(await (await guarded(verifyUrl, options)).json(), body);
 });
 
-test('the installed Supabase SDK cannot persist an old MFA verification over the replacement session', async () => {
+test('the installed SDK and guard share the writable-storage fallback and protect replacement sessions', async () => {
   const expires_at = Math.floor(Date.now() / 1000) + 3600;
   const original = { access_token:token('a','one','aal1'), expires_at, refresh_token:'fixture-old', user:{ id:'a' } };
   const replacement = { access_token:token('b','two','aal1'), expires_at, refresh_token:'fixture-new', user:{ id:'b' } };
   const elevated = { ...original, access_token:token('a','one','aal2'), expires_in:3600 };
   const key = 'fixture-auth-storage';
-  const storage = new Map([[key,JSON.stringify(original)]]);
+  const storage = createAuthSessionStorage(key, () => ({
+    getItem: () => JSON.stringify(replacement),
+    setItem: () => { throw new Error('Storage quota exceeded'); },
+  }));
+  storage.setItem(key, JSON.stringify(original));
   let requestedVerification = false;
+  let replaceOnResponse = false;
   const sdk = createClient('https://fixture.supabase.co','fixture-key', {
     auth:{
       storageKey:key, autoRefreshToken:false, detectSessionInUrl:false,
-      storage:{ getItem:k => storage.get(k) ?? null, setItem:(k,v) => { storage.set(k,v); }, removeItem:k => { storage.delete(k); } },
+      storage,
     },
     realtime:{ transport:class UnexpectedSocket { constructor() { throw new Error('A socket was not expected'); } } },
     global:{ fetch:guardMfaVerificationFetch(async (url, options) => {
       assert.match(url,/\/auth\/v1\/factors\/factor-1\/verify$/);
       assert.equal(new Headers(options.headers).get('authorization'),`Bearer ${original.access_token}`);
       requestedVerification = true;
-      storage.set(key,JSON.stringify(replacement));
+      if (replaceOnResponse) storage.setItem(key,JSON.stringify(replacement));
       return Response.json(elevated);
-    }, () => JSON.parse(storage.get(key)).access_token) },
+    }, () => JSON.parse(storage.getItem(key)).access_token) },
   });
-  const result = await sdk.auth.mfa.verify({ factorId:'factor-1', challengeId:'fixture-challenge', code:'123456' })
+  const verify = () => sdk.auth.mfa.verify({ factorId:'factor-1', challengeId:'fixture-challenge', code:'123456' });
+  const success = await verify();
+  assert.equal(success.error, null);
+  assert.equal(success.data.access_token, elevated.access_token);
+  assert.equal(JSON.parse(storage.getItem(key)).access_token, elevated.access_token);
+  storage.setItem(key, JSON.stringify(original));
+  replaceOnResponse = true;
+  const result = await verify()
     .catch(error => ({ error }));
   assert.equal(requestedVerification,true);
   assert.ok(result.error);
-  assert.deepEqual(JSON.parse(storage.get(key)), replacement);
+  assert.deepEqual(JSON.parse(storage.getItem(key)), replacement);
 });
