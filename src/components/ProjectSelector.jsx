@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
@@ -21,9 +21,15 @@ import { getStoredProjectTab } from '../utils/projectTabMemory';
 import { getProjectHomeLaunchFeatures } from '../utils/featureRegistry';
 import { canAccessItilQuiz } from '../utils/itilQuizAccess';
 import { useProjectHomeLoading } from '../hooks/useProjectHomeLoading';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useOrganizationWorkspaces } from '../hooks/useOrganizationWorkspaces';
+import {
+  canManageOrganization, filterWorkspaceProjects, getMovablePersonalProjects, ORGANIZATION_ROLE_LABELS,
+} from '../utils/organizationUi';
 
 const BillingScreen = lazy(() => import('./BillingScreen'));
 const PricingPage = lazy(() => import('./PricingPage'));
+const OrganizationSettingsModal = lazy(() => import('./OrganizationSettingsModal'));
 
 const PROJECT_TAB_LABEL_BY_ID = new Map(TABS.map((tab) => [tab.id, tab.label]));
 
@@ -59,9 +65,15 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
     householdToolsEnabled,
     isReadOnly,
     limits,
+    organizationMemberships,
+    organizationMembershipsUnavailable,
+    organizationSchemaAvailable,
     refreshFinanceAccess,
+    refreshOrganizationMemberships,
     refreshProjectCount,
   } = usePlan();
+  const isOnline = useOnlineStatus();
+  const workspaceLabelId = useId();
   const [newProjectName, setNewProjectName] = useState('');
   const [creating, setCreating] = useState(false);
   const [creatingSample, setCreatingSample] = useState(false);
@@ -160,15 +172,27 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
   const { projects, loading, loadingMessage, error: loadError, fetchProjects } = useProjectHomeLoading({
     userId: user?.id, queryProjects, normalizeProject,
   });
+  const workspace = useOrganizationWorkspaces({
+    userId: user?.id, isOnline, schemaAvailable: organizationSchemaAvailable,
+    memberships: organizationMemberships, refreshMemberships: refreshOrganizationMemberships,
+    refreshProjects: fetchProjects, refreshProjectCount,
+  });
+  const organization = workspace.selectedMembership?.organization;
+  const organizationRole = workspace.selectedMembership?.role;
+  const visibleProjects = useMemo(
+    () => filterWorkspaceProjects(projects, workspace.selectedMembership?.organizationId ?? null),
+    [projects, workspace.selectedMembership?.organizationId],
+  );
+  const movableProjects = useMemo(() => getMovablePersonalProjects(projects, user?.id), [projects, user?.id]);
   const accessSummary = useMemo(
     () => summarizeProjectAccess(projects.filter(project => !project.organization_id), user?.id),
     [projects, user?.id],
   );
   const ownedSampleProject = useMemo(() => projects.find(project => project.isOwned && project.is_demo) || null, [projects]);
-  const shareProject = useMemo(() => projects.find(project => project.id === shareProjectId) || null, [projects, shareProjectId]);
+  const shareProject = !organization && visibleProjects.find(project => project.id === shareProjectId) || null;
   const continueProject = useMemo(() => (
-    (storedLastProject?.id && projects.find(project => project.id === storedLastProject.id)) || projects[0] || null
-  ), [projects, storedLastProject?.id]);
+    (storedLastProject?.id && visibleProjects.find(project => project.id === storedLastProject.id)) || visibleProjects[0] || null
+  ), [visibleProjects, storedLastProject?.id]);
   const continueProjectTabLabel = useMemo(() => PROJECT_TAB_LABEL_BY_ID.get(getStoredProjectTab(continueProject?.id)) || 'Project Plan', [continueProject?.id]);
   const continueActionLabel = storedLastProject?.id === continueProject?.id ? 'Continue' : 'Open latest';
 
@@ -334,16 +358,58 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                     >
                       Account &amp; Billing
                     </button>
+                    {organizationSchemaAvailable && organizationMemberships.length === 0 && (
+                      <button type="button" onClick={() => workspace.openDialog('create')}
+                        className="ml-1 inline-flex min-h-[44px] items-center rounded-xl px-2 text-sm font-medium text-slate-600 hover:text-slate-950">
+                        Create team workspace
+                      </button>
+                    )}
                     <p className="mt-3 max-w-[22rem] text-sm leading-6 text-slate-500">
                       Keep projects, shared work, and weekly time in one calmer workspace.
                     </p>
                   </div>
-                  <div className="hidden rounded-full border border-white/60 bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-slate-500 shadow-sm lg:block">
+                  {!organization && <div className="hidden rounded-full border border-white/60 bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-slate-500 shadow-sm lg:block">
                     {limits.label}
-                  </div>
+                  </div>}
                 </div>
 
-                <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+                {organizationMemberships.length > 0 && (
+                  <div className="mt-5 space-y-2 border-t border-slate-200 pt-4">
+                    <div className="min-w-0 space-y-1">
+                      <label htmlFor={workspaceLabelId} className="block text-sm font-semibold text-slate-700">Workspace</label>
+                      <select id={workspaceLabelId} className="pm-input block min-h-[44px] w-full min-w-0 rounded-xl px-3 py-2 text-base text-slate-950"
+                        value={workspace.selectedMembership?.organizationId ?? ''} onChange={event => {
+                          setShareProjectId(null);
+                          workspace.selectWorkspace(event.target.value);
+                        }}>
+                        <option value="">Personal</option>
+                        {organizationMemberships.map(entry => <option key={entry.organizationId} value={entry.organizationId}>
+                          {entry.organization.name}
+                        </option>)}
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2">
+                      {organizationRole && <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-900">
+                        {ORGANIZATION_ROLE_LABELS[organizationRole]}
+                      </span>}
+                      {canManageOrganization(organizationRole) && <button type="button"
+                        className="pm-subtle-button min-h-[44px] rounded-xl px-3 py-2 text-sm font-semibold"
+                        onClick={() => workspace.openDialog('settings')}>Org settings</button>}
+                      <button type="button" className="min-h-[44px] rounded-xl px-2 text-sm font-semibold text-slate-600 hover:text-slate-950"
+                        onClick={() => workspace.openDialog('create')}>+ New organisation</button>
+                    </div>
+                  </div>
+                )}
+                {organizationMembershipsUnavailable && <div className="mt-3 text-sm text-slate-700" role="status">
+                  <p>Organisation workspaces could not refresh.</p>
+                  <button type="button" disabled={!isOnline} onClick={() => void refreshOrganizationMemberships()}
+                    className="pm-subtle-button min-h-[44px] rounded-xl px-3 text-sm font-semibold disabled:opacity-50">
+                    Retry workspaces
+                  </button>
+                </div>}
+                {workspace.notice && <p role="status" className="mt-3 text-sm text-slate-700">{workspace.notice}</p>}
+
+                {!organization && <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
                   <div className="pm-metric-card rounded-2xl px-4 py-3">
                     <div className="pm-kicker">Owned</div>
                     <div className="mt-1 text-2xl font-bold text-slate-950">
@@ -360,7 +426,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                       <span className="text-xs font-medium text-slate-500">projects visible to you</span>
                     </div>
                   </div>
-                </div>
+                </div>}
 
                 {onAccentThemeChange && (
                   <div className="pm-surface-soft mt-5 rounded-[24px] px-4 py-4">
@@ -372,7 +438,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                   </div>
                 )}
 
-                {projectHomeLaunchFeatures.map((feature) => renderUtilityLaunchCard(
+                {!organization && projectHomeLaunchFeatures.map((feature) => renderUtilityLaunchCard(
                   feature,
                   'mt-3 hidden lg:block'
                 ))}
@@ -386,7 +452,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                     <p className="pm-kicker">Project home</p>
                     <h2 className="mt-2 text-3xl font-bold tracking-[-0.04em] text-slate-950">Projects</h2>
                     <p className="mt-2 text-sm leading-6 text-slate-500">
-                      Create a workspace project, open shared work, and keep active projects close at hand.
+                      {organization ? `Projects in ${organization.name}` : 'Create a workspace project, open shared work, and keep active projects close at hand.'}
                     </p>
                   </div>
 
@@ -398,13 +464,13 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                   </button>
                 </div>
 
-                {accessSummary.ownedCount === 0 && accessSummary.sharedCount > 0 && (
+                {!organization && accessSummary.ownedCount === 0 && accessSummary.sharedCount > 0 && (
                   <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 shadow-sm">
                     You have shared access to {accessSummary.sharedCount} project{accessSummary.sharedCount === 1 ? '' : 's'}. You can collaborate there and still create your own personal workspace projects below.
                   </div>
                 )}
 
-                <div className="mt-5 hidden flex-col gap-3 lg:flex lg:flex-row lg:items-center lg:justify-between">
+                {!organization && <div className="mt-5 hidden flex-col gap-3 lg:flex lg:flex-row lg:items-center lg:justify-between">
                   <div className="text-sm text-slate-500">
                     Owned {accessSummary.ownedCount} of {limits.maxProjects === 999 ? '∞' : limits.maxProjects}
                     {accessSummary.sharedCount > 0 ? ` · ${accessSummary.sharedCount} shared` : ''}
@@ -417,9 +483,9 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                       Upgrade to Pro →
                     </button>
                   )}
-                </div>
+                </div>}
 
-                {isReadOnly && (
+                {!organization && isReadOnly && (
                   <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4">
                     <p className="text-sm font-medium text-amber-800">Read-only mode</p>
                     <p className="mt-1 text-xs leading-5 text-amber-700">
@@ -434,15 +500,15 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                   </div>
                 )}
 
-                <AdminHealthPanel />
+                {!organization && <AdminHealthPanel />}
 
-                <FinanceHouseholdInvitationCard
+                {!organization && <FinanceHouseholdInvitationCard
                   access={financeHouseholdAccess}
                   onAccessChanged={refreshFinanceAccess}
                   onOpenFinance={onOpenFinance}
-                />
+                />}
 
-                {projectHomeLaunchFeatures.map((feature) => renderUtilityLaunchCard(
+                {!organization && projectHomeLaunchFeatures.map((feature) => renderUtilityLaunchCard(
                   feature,
                   'mt-3 lg:hidden'
                 ))}
@@ -466,6 +532,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                   </button>
                 ) : null}
 
+                {!organization && <>
                 <form
                   onSubmit={handleCreateSubmit}
                   className="pm-surface-soft mt-5 rounded-[28px] p-4 sm:p-5"
@@ -528,11 +595,12 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                     <p className="mt-3 text-xs text-rose-600">{sampleProjectError}</p>
                   )}
                 </div>
+                </>}
 
                 <div className="mt-6">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="pm-kicker text-sm">Projects</h3>
-                    <span className="text-xs text-slate-400">{loading ? loadingMessage : loadError && projects.length === 0 ? 'Unavailable' : `${projects.length} visible`}</span>
+                    <span className="text-xs text-slate-600">{loading ? loadingMessage : loadError && visibleProjects.length === 0 ? 'Unavailable' : `${visibleProjects.length} visible`}</span>
                   </div>
 
                   <div className="pm-list-shell space-y-3 rounded-[28px] p-3 sm:p-4">
@@ -540,26 +608,31 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                       <div role="alert" className="rounded-[24px] border border-amber-200 bg-amber-50 p-4 sm:p-5">
                         <h4 className="font-semibold text-amber-950">Projects could not load</h4>
                         <p className="mt-1 text-sm leading-6 text-amber-900">{loadError}</p>
-                        {projects.length > 0 && <p className="mt-1 text-sm text-amber-900">Showing your last loaded projects.</p>}
+                        {visibleProjects.length > 0 && <p className="mt-1 text-sm text-amber-900">Showing your last loaded projects.</p>}
                         <button type="button" onClick={() => void fetchProjects(true)} disabled={loading}
                           className="pm-subtle-button mt-3 rounded-2xl px-4 py-3 text-sm font-semibold disabled:opacity-60">
                           {loading ? 'Retrying...' : 'Retry loading projects'}
                         </button>
                       </div>
                     )}
-                    {loading && projects.length === 0 ? (
+                    {loading && visibleProjects.length === 0 ? (
                       <div className="pm-surface-card text-center py-12 rounded-[24px] shadow-sm">
                         <div className="inline-block w-8 h-8 border-3 border-indigo-200 border-t-indigo-600 rounded-full animate-spin mb-3" style={{ borderWidth: '3px' }}></div>
                         <p className="text-slate-500 text-sm">{loadingMessage}</p>
                       </div>
-                    ) : loadError && projects.length === 0 ? null : projects.length === 0 ? (
-                      <div className="pm-surface-card text-center py-12 rounded-[24px] shadow-sm">
-                        <div className="text-4xl mb-3">📋</div>
-                        <p className="text-slate-700 font-medium mb-1">Your workspace is ready for its first project</p>
-                        <p className="text-slate-400 text-sm">Create a project above or add the sample project to explore the workspace.</p>
+                    ) : loadError && visibleProjects.length === 0 ? null : visibleProjects.length === 0 ? (
+                      <div className="pm-surface-card rounded-[24px] px-4 py-12 text-center shadow-sm">
+                        {!organization && <div className="mb-3 text-4xl">📋</div>}
+                        <p className="mb-1 font-medium text-slate-700">
+                          {organization ? 'No projects in this organisation yet' : 'Your workspace is ready for its first project'}
+                        </p>
+                        <p className="text-sm text-slate-600">{organization
+                          ? canManageOrganization(organizationRole) ? 'Move a personal project from Org settings.' : 'Projects will appear here when they’re added.'
+                          : 'Create a project above or add the sample project to explore the workspace.'}
+                        </p>
                       </div>
                     ) : (
-                      projects.map((project) => (
+                      visibleProjects.map((project) => (
                         <div
                           key={project.id}
                           role="button"
@@ -601,7 +674,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                             </div>
 
                             <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-                              {supportsProjectMembersRef.current && project.isOwned && (
+                              {!organization && supportsProjectMembersRef.current && project.isOwned && (
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -617,7 +690,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                               <span className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition group-hover:border-violet-200 group-hover:text-violet-700">
                                 Open
                               </span>
-                              {project.isOwned && (
+                              {!organization && project.isOwned && (
                                 <button
                                   onClick={(e) => deleteProject(project.id, e)}
                                   className="rounded-full p-2 text-slate-400 opacity-100 transition-all hover:bg-rose-50 hover:text-rose-500 sm:p-1 sm:opacity-0 sm:group-hover:opacity-100"
@@ -663,6 +736,17 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
         onClose={() => setShareProjectId(null)}
         onMembershipChanged={fetchProjects}
       />
+      {workspace.dialogMode && <Suspense fallback={null}>
+        <OrganizationSettingsModal
+          key={`${user.id}:${workspace.dialogMode === 'settings' ? workspace.selectedMembership.organizationId : 'create'}`}
+          membership={workspace.dialogMode === 'settings' ? workspace.selectedMembership : null}
+          userId={user.id}
+          isOnline={isOnline}
+          projects={movableProjects}
+          onClose={workspace.closeDialog}
+          onSaved={workspace.onSaved}
+        />
+      </Suspense>}
       {accountPanel && (
         <Suspense fallback={null}>
           {accountPanel === 'billing' ? (

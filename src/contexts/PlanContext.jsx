@@ -259,22 +259,29 @@ export const PlanProvider = ({ children }) => {
     if (!userId || session.userId !== userId || !session.active || globalThis.navigator?.onLine === false) return;
     const requestId = ++organizationAccessRequestRef.current;
     const current = () => session === accessSession.current && session.active && requestId === organizationAccessRequestRef.current;
+    const retainUnavailableMemberships = () => setOrganizationAccess(previous => previous?.userId === userId
+      ? { ...previous, unavailable: true }
+      : { userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable: true, schemaAvailable: false });
     try {
       const { data, error } = await supabase.from('organization_members')
         .select('organization_id,role,organizations(id,name,slug,plan,seat_limit)')
         .eq('user_id', userId);
       if (!current()) return;
       if (error) {
-        const unavailable = !['42P01', 'PGRST205', 'PGRST200'].includes(error.code);
-        setOrganizationAccess({ userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable });
+        if (['42P01', 'PGRST205', 'PGRST200'].includes(error.code)) {
+          setOrganizationAccess({ userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable: false, schemaAvailable: false });
+        } else {
+          retainUnavailableMemberships();
+        }
         return;
       }
       const memberships = (data ?? [])
         .filter(row => row.organizations?.id === row.organization_id && ['owner', 'admin', 'member', 'viewer'].includes(row.role))
         .map(row => ({ organizationId: row.organization_id, role: row.role, organization: row.organizations }));
-      setOrganizationAccess({ userId, memberships, unavailable: false });
+      setOrganizationAccess({ userId, memberships, unavailable: false, schemaAvailable: true });
+      return memberships;
     } catch {
-      if (current()) setOrganizationAccess({ userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable: true });
+      if (current()) retainUnavailableMemberships();
     }
   }, [userId]);
 
@@ -567,6 +574,7 @@ export const PlanProvider = ({ children }) => {
       ? organizationAccess.memberships : EMPTY_ORGANIZATION_MEMBERSHIPS,
     organizationMembershipsLoading: Boolean(userId && organizationAccess?.userId !== userId),
     organizationMembershipsUnavailable: organizationAccess?.userId === userId && organizationAccess.unavailable,
+    organizationSchemaAvailable: organizationAccess?.userId === userId && organizationAccess.schemaAvailable,
     refreshOrganizationMemberships: loadOrganizationMemberships,
 
     // Plan booleans
