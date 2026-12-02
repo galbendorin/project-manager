@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   canManageOrganization, filterWorkspaceProjects, getMovablePersonalProjects,
-  getOrganizationMemberActions, getOrganizationRoleOptions, isPendingOrganizationInvite, requestOrganizationOperation,
+  getOrganizationMemberActions, getOrganizationRoleOptions, isPendingOrganizationInvite,
+  prepareOrganizationSave, requestOrganizationOperation,
 } from './organizationUi.js';
 
 test('Personal keeps legacy and unassigned projects and each organisation has its own list', () => {
@@ -66,4 +67,27 @@ test('a stale session or dismissed dialog never sends an organisation operation'
   assert.deepEqual(await requestOrganizationOperation(supabase, 'replacement', 'invite', {}, controller.signal),
     { code: 'aborted' });
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('a failed create keeps its receipt ID across reload for only that account and name', async t => {
+  const entries = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  const first = await prepareOrganizationSave('test-actor', 'create', { name: ' Test team ' });
+  const reloaded = await import('./organizationUi.js?reloaded');
+  const retry = await reloaded.prepareOrganizationSave('test-actor', 'create', { name: 'Test team' });
+  assert.deepEqual(retry, first);
+  assert.notEqual((await reloaded.prepareOrganizationSave('different-actor', 'create', { name: 'Test team' })).requestId, first.requestId);
+  assert.notEqual((await reloaded.prepareOrganizationSave('test-actor', 'create', { name: 'Different team' })).requestId, first.requestId);
+  assert.ok([...entries.keys()].every(key => !key.includes('test-actor') && !key.includes('Test team')));
+  reloaded.finishOrganizationSave(retry);
+  assert.notEqual((await prepareOrganizationSave('test-actor', 'create', { name: 'Test team' })).requestId, first.requestId);
 });

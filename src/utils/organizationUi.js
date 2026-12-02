@@ -59,6 +59,45 @@ const ORGANIZATION_ERRORS = {
 export const getOrganizationErrorMessage = code => Object.hasOwn(ORGANIZATION_ERRORS, code)
   ? ORGANIZATION_ERRORS[code] : ORGANIZATION_ERRORS.unavailable;
 
+const pendingCreates = new Map();
+const REQUEST_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export async function prepareOrganizationSave(userId, operation, input) {
+  if (operation !== 'create') return { requestId: globalThis.crypto.randomUUID() };
+
+  // Preserve unconfirmed creates across modal close and reload. The storage
+  // key contains a digest rather than the account ID or organisation name.
+  const bytes = new TextEncoder().encode(JSON.stringify([userId, input.name.trim()]));
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+  const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const createKey = `pmw:organization-create-retry:v1:${hash}`;
+  let requestId = pendingCreates.get(createKey);
+  try {
+    requestId = globalThis.localStorage.getItem(createKey) ?? requestId;
+  } catch {
+    // Storage can be unavailable even though this tab is still active.
+  }
+  if (!REQUEST_UUID.test(requestId ?? '')) {
+    requestId = globalThis.crypto.randomUUID();
+    try {
+      globalThis.localStorage.setItem(createKey, requestId);
+    } catch {
+      pendingCreates.set(createKey, requestId);
+    }
+  }
+  return { requestId, createKey };
+}
+
+export function finishOrganizationSave({ createKey, requestId }) {
+  if (!createKey) return;
+  if (pendingCreates.get(createKey) === requestId) pendingCreates.delete(createKey);
+  try {
+    if (globalThis.localStorage.getItem(createKey) === requestId) globalThis.localStorage.removeItem(createKey);
+  } catch {
+    // A storage restriction leaves the in-memory fallback available.
+  }
+}
+
 export async function requestOrganizationOperation(supabase, userId, operation, input = {}, signal) {
   try {
     const { data } = await supabase.auth.getSession();

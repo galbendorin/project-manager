@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import {
-  canManageOrganization, getOrganizationErrorMessage, getOrganizationMemberActions,
-  getOrganizationRoleOptions, isPendingOrganizationInvite, ORGANIZATION_ROLE_LABELS, requestOrganizationOperation,
+  canManageOrganization, finishOrganizationSave, getOrganizationErrorMessage, getOrganizationMemberActions,
+  getOrganizationRoleOptions, isPendingOrganizationInvite, ORGANIZATION_ROLE_LABELS,
+  prepareOrganizationSave, requestOrganizationOperation,
 } from '../utils/organizationUi';
 
 const field = 'pm-input block min-h-[44px] w-full min-w-0 rounded-xl px-3 py-2 text-base text-slate-900';
@@ -38,6 +39,7 @@ export default function OrganizationSettingsModal({
   const [confirmClose, setConfirmClose] = useState(false);
   const [notice, setNotice] = useState(null);
   const [working, setWorking] = useState(null);
+  const [unconfirmed, setUnconfirmed] = useState(null);
   const [roster, setRoster] = useState({ loading: !creating, error: false, members: [], invites: [] });
   const dialogRef = useRef(null);
   const nameRef = useRef(null);
@@ -96,28 +98,46 @@ export default function OrganizationSettingsModal({
   const usedSeats = roster.members.length + pendingInvites.length;
   const rosterReady = !roster.loading && !roster.error;
   const full = rosterReady && usedSeats >= organization?.seat_limit;
-  const disabled = !isOnline || Boolean(working) || (!creating && !canManageOrganization(actorRole));
+  const saveDisabled = !isOnline || Boolean(working) || (!creating && !canManageOrganization(actorRole));
+  const disabled = saveDisabled || Boolean(unconfirmed);
   const membersDisabled = disabled || !rosterReady;
   const closing = working === 'close';
   const canClose = rosterReady && roster.members.length === 1
     && roster.members[0].user_id === userId && !organizationHasProjects;
 
-  async function save(operation, input, success, reset = () => {}) {
+  async function save(operation, input, success, reset = () => {}, retry = null) {
     const signal = lifetime.current?.signal;
-    if (disabled || submitting.current || !signal || signal.aborted) return;
+    if (saveDisabled || (unconfirmed && retry !== unconfirmed) || submitting.current || !signal || signal.aborted) return;
     submitting.current = true;
     const closingOrganization = operation === 'update' && input.delete === true;
     setWorking(closingOrganization ? 'close' : operation);
     setNotice(null);
     try {
-      const result = await requestOrganizationOperation(supabase, userId, operation, input, signal);
+      const attempt = retry?.attempt ?? await prepareOrganizationSave(userId, operation, input).catch(() => null);
       if (signal.aborted) return;
+      if (!attempt) {
+        setNotice({ error: true, message: getOrganizationErrorMessage('unavailable') });
+        return;
+      }
+      const result = await requestOrganizationOperation(supabase, userId, operation, {
+        ...input, requestId: attempt.requestId,
+      }, signal);
+      if (signal.aborted) return;
+      const canTryLater = result.code === 'rate_limited' || result.code === 'unauthorized';
+      if (result.code === 'unavailable') {
+        setUnconfirmed({ operation, input, success, reset, attempt });
+        setNotice({ error: true, message: 'We couldn’t confirm this save. Retry to check the result safely.' });
+        await Promise.allSettled([loadRoster(signal), onSaved('save-unconfirmed', result, signal)]);
+        return;
+      }
+      if (!canTryLater) finishOrganizationSave(attempt);
+      if (!canTryLater || !retry) setUnconfirmed(null);
       if (result.code !== 'ok') {
         setNotice({ error: true, message: getOrganizationErrorMessage(result.code) });
         if (['last_owner', 'not_found', 'seat_limit', 'conflict', 'forbidden', 'organization_has_members'].includes(result.code)) {
           await loadRoster(signal);
         }
-        if (!signal.aborted && (result.code === 'forbidden' || (closingOrganization && result.code === 'unavailable'))) {
+        if (!signal.aborted && result.code === 'forbidden') {
           await onSaved('access-changed', result, signal);
         }
         return;
@@ -134,8 +154,9 @@ export default function OrganizationSettingsModal({
 
   const saveName = event => {
     event.preventDefault();
-    if (!name.trim() || name.trim() === organization?.name) return;
-    void save(creating ? 'create' : 'update', creating ? { name } : { name, organizationId },
+    const trimmedName = name.trim();
+    if (!trimmedName || trimmedName === organization?.name) return;
+    void save(creating ? 'create' : 'update', creating ? { name: trimmedName } : { name: trimmedName, organizationId },
       creating ? 'Organisation created.' : 'Organisation name saved.');
   };
 
@@ -159,6 +180,10 @@ export default function OrganizationSettingsModal({
         {notice && <p role={notice.error ? 'alert' : 'status'} className={`mt-2 rounded-xl p-3 text-sm ${notice.error ? 'bg-rose-50 text-rose-900' : 'bg-emerald-50 text-emerald-900'}`}>
           {notice.message}
         </p>}
+        {unconfirmed && <button className={`${button} mt-2`} type="button" disabled={saveDisabled}
+          onClick={() => void save(unconfirmed.operation, unconfirmed.input, unconfirmed.success, unconfirmed.reset, unconfirmed)}>
+          {working ? 'Checking save…' : 'Retry save'}
+        </button>}
       </header>
 
       <div className="px-4 sm:px-6">

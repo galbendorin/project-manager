@@ -85,10 +85,17 @@ export function createOrganizationHandler({
       if (op === 'accept-invites' && !hasVerifiedInviteEmail(user)) return respond(403, { code: 'email_not_verified' });
       const input = buildOrganizationInput(op, req.body);
       if (!input) return respond(400, { code: 'invalid_request' });
+      const requestId = op === 'accept-invites' ? undefined : req.body?.requestId;
+      if (requestId !== undefined && (typeof requestId !== 'string' || !UUID.test(requestId))) {
+        return respond(400, { code: 'invalid_request' });
+      }
 
       const admin = getAdmin();
       if (!admin) return respond(503, { code: 'unavailable' });
-      const { data, error } = await admin.rpc('manage_organization_v1', { target_user: user.id, operation: op, input });
+      const args = { target_user: user.id, operation: op, input };
+      const { data, error } = requestId
+        ? await admin.rpc('manage_organization_save_v1', { ...args, request_id: requestId })
+        : await admin.rpc('manage_organization_v1', args);
       if (error?.code === '23514' && error.message === 'ORGANIZATION_LAST_OWNER_REQUIRED') {
         return respond(409, { code: 'last_owner' });
       }

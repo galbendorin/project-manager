@@ -35,7 +35,10 @@ export function useOrganizationWorkspaces({
 
   async function onSaved(operation, result, signal) {
     if (signal?.aborted || account.current !== userId) return;
-    if (operation === 'create') {
+    if (operation === 'save-unconfirmed') {
+      await Promise.allSettled([refreshMemberships(), refreshProjects(true)]);
+      if (!signal?.aborted && account.current === userId) refreshProjectCount();
+    } else if (operation === 'create') {
       const updated = await refreshMemberships();
       if (signal?.aborted || account.current !== userId) return;
       selectWorkspace(result.organizationId);
