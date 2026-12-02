@@ -78,6 +78,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
   const [creating, setCreating] = useState(false);
   const [creatingSample, setCreatingSample] = useState(false);
   const [createError, setCreateError] = useState('');
+  const [organizationDeleteError, setOrganizationDeleteError] = useState(null);
   const [sampleProjectError, setSampleProjectError] = useState('');
   const [shareProjectId, setShareProjectId] = useState(null);
   const [accountPanel, setAccountPanel] = useState(null);
@@ -297,11 +298,21 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
 
   const deleteProject = async (projectId, e) => {
     e.stopPropagation();
+    if (organization && (!isOnline || !canManageOrganization(organizationRole))) return;
     if (!confirm('Are you sure you want to delete this project? This cannot be undone.')) return;
 
-    await supabase.from('projects').delete().eq('id', projectId).eq('user_id', user.id);
-    refreshProjectCount();
-    fetchProjects();
+    const request = supabase.from('projects').delete().eq('id', projectId);
+    if (organization) {
+      setOrganizationDeleteError(null);
+      const { data, error } = await request.eq('organization_id', organization.id).select('id').maybeSingle();
+      if (error || !data) {
+        setOrganizationDeleteError({ id: organization.id, message: 'The project could not be deleted. Check your access and try again.' });
+      }
+    } else {
+      await request.eq('user_id', user.id);
+      refreshProjectCount();
+    }
+    await fetchProjects(true);
   };
 
   const formatDate = (dateStr) => {
@@ -604,6 +615,9 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                   </div>
 
                   <div className="pm-list-shell space-y-3 rounded-[28px] p-3 sm:p-4">
+                    {organization && organizationDeleteError?.id === organization.id && (
+                      <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-900">{organizationDeleteError.message}</p>
+                    )}
                     {loadError && (
                       <div role="alert" className="rounded-[24px] border border-amber-200 bg-amber-50 p-4 sm:p-5">
                         <h4 className="font-semibold text-amber-950">Projects could not load</h4>
@@ -639,7 +653,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                           tabIndex={0}
                           onClick={() => onSelectProject(project)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
+                            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                               e.preventDefault();
                               onSelectProject(project);
                             }
@@ -690,10 +704,11 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                               <span className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition group-hover:border-violet-200 group-hover:text-violet-700">
                                 Open
                               </span>
-                              {!organization && project.isOwned && (
+                              {(organization ? canManageOrganization(organizationRole) : project.isOwned) && (
                                 <button
                                   onClick={(e) => deleteProject(project.id, e)}
-                                  className="rounded-full p-2 text-slate-400 opacity-100 transition-all hover:bg-rose-50 hover:text-rose-500 sm:p-1 sm:opacity-0 sm:group-hover:opacity-100"
+                                  disabled={Boolean(organization && !isOnline)}
+                                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                                   title="Delete project"
                                   type="button"
                                   aria-label={`Delete ${project.name}`}
@@ -743,6 +758,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
           userId={user.id}
           isOnline={isOnline}
           projects={movableProjects}
+          organizationHasProjects={visibleProjects.length > 0}
           onClose={workspace.closeDialog}
           onSaved={workspace.onSaved}
         />

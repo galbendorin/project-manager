@@ -70,6 +70,17 @@ test('requires authentication, shared rate limits and verified email before invi
   assert.deepEqual([...signedOut.calls, ...limited.calls, ...unverified.calls], []);
 });
 
+test('invitation revocation validates its target and uses the authenticated actor', async () => {
+  const { handler, calls } = setup();
+  assert.equal((await send(handler, 'invite-revoke', { organizationId, inviteId: 'bad' })).status, 400);
+  assert.equal((await send(handler, ['invite', 'invite-revoke'], {
+    organizationId, inviteId: projectId, userId: 'ignored',
+  })).status, 200);
+  assert.deepEqual(calls, [{ name: 'manage_organization_v1', input: {
+    target_user: actor.id, operation: 'invite-revoke', input: { organizationId, inviteId: projectId },
+  } }]);
+});
+
 test('maps role denial, seat cap, last-owner guard and household transfer failures', async () => {
   for (const [op, body, options, status, code] of [
     ['invite', invite, { code: 'forbidden' }, 403, 'forbidden'],
@@ -78,6 +89,8 @@ test('maps role denial, seat cap, last-owner guard and household transfer failur
       { error: { code: '23514', message: 'ORGANIZATION_LAST_OWNER_REQUIRED' } }, 409, 'last_owner'],
     ['assign-project', { targetOrgId: organizationId, projectId }, { code: 'household_project' }, 409, 'household_project'],
     ['assign-project', { targetOrgId: organizationId, projectId }, { code: 'linked_plan_tasks' }, 409, 'linked_plan_tasks'],
+    ['update', { organizationId, delete: true }, { code: 'organization_has_members' }, 409, 'organization_has_members'],
+    ['update', { organizationId, delete: true }, { code: 'organization_has_billing' }, 409, 'organization_has_billing'],
   ]) {
     const { handler } = setup(options);
     const response = await send(handler, op, body);

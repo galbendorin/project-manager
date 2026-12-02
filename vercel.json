@@ -108,6 +108,10 @@
       "destination": "/api/organizations?op=invite"
     },
     {
+      "source": "/api/organizations-invite-revoke",
+      "destination": "/api/organizations?op=invite-revoke"
+    },
+    {
       "source": "/api/organizations-accept-invites",
       "destination": "/api/organizations?op=accept-invites"
     },

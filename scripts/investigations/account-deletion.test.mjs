@@ -279,6 +279,7 @@ test('an invite accepted concurrently with Auth deletion invalidates the approve
 });
 
 async function applyOrganizationMigrations() {
+  await db.exec('grant delete on public.projects to authenticated');
   await db.exec(`alter table public.projects add column is_demo boolean not null default false,
     add column created_at timestamptz default now();
     alter table public.manual_todos add column meta jsonb not null default '{}';
@@ -290,7 +291,9 @@ async function applyOrganizationMigrations() {
   for (const name of ['normalize_shopping_title', 'plan_max_projects', 'plan_task_hard_limit']) {
     await db.exec(entitlementSource.match(new RegExp(`create or replace function public\\.${name}\\([\\s\\S]*?\\$\\$;`))[0]);
   }
-  for (const name of ['20261201181000_add_organizations.sql', '20261201190000_organization_operations.sql']) {
+  for (const name of [
+    '20261201181000_add_organizations.sql', '20261201190000_organization_operations.sql', '20261201210000_organization_lifecycle.sql',
+  ]) {
     await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
   }
   await db.exec(`create trigger trg_projects_enforce_creation_quota before insert or update of user_id on public.projects
@@ -378,6 +381,173 @@ test('organisation operations integrate with guarded deletion and preserve perso
     assert.equal((await sendOrganizationInvite(owner, organizationId, recipient)).code, 'ok');
     assert.equal((await organizationOp(expired, 'accept-invites')).acceptedCount, 0);
     assert.equal((await organizationOp(recipient, 'accept-invites')).acceptedCount, 1);
+  });
+
+  await t.test('only the sole member can close a project-free organisation without billing', async () => {
+    const owner = await user(), guest = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Close workspace' });
+    const close = () => organizationOp(owner, 'update', { organizationId, delete: true });
+    assert.equal((await inspect(owner)).supportReason, 'organization_last_owner');
+    await sendOrganizationInvite(owner, organizationId, guest);
+    await organizationOp(guest, 'accept-invites');
+    assert.equal((await close()).code, 'organization_has_members');
+    await organizationOp(owner, 'member-remove', { organizationId, userId: guest });
+    await query("update organizations set stripe_customer_id='cus_fixture' where id=$1", [organizationId]);
+    assert.equal((await close()).code, 'organization_has_billing');
+    await query('update organizations set stripe_customer_id=null where id=$1', [organizationId]);
+    const projectId = await project(owner);
+    await organizationOp(owner, 'assign-project', { organizationId, projectId });
+    assert.equal((await close()).code, 'organization_has_projects');
+    await query('delete from projects where id=$1', [projectId]);
+    await sendOrganizationInvite(owner, organizationId, await user());
+    assert.equal((await close()).deleted, true);
+    assert.equal(await scalar('select count(*)::int from organization_invites where organization_id=$1', [organizationId]), 0);
+    assert.equal((await inspect(owner)).code, 'eligible');
+  });
+
+  await t.test('last owner can recover an interrupted deletion without discarding verified billing', async () => {
+    const owner = await user(), coOwner = await user(), replacement = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Recovery workspace' });
+    for (const [recipient, role] of [[coOwner, 'owner'], [replacement, 'member']]) {
+      await sendOrganizationInvite(owner, organizationId, recipient, role);
+      assert.equal((await organizationOp(recipient, 'accept-invites')).acceptedCount, 1);
+    }
+    const consent = await inspect(owner);
+    const intent = await start(owner, consent.scopeToken);
+    assert.equal((await mark(owner, intent.attemptId)).code, 'billing_verified');
+    await organizationOp(coOwner, 'member-remove', { organizationId, userId: coOwner });
+    const handover = () => organizationOp(owner, 'member-role', { organizationId, userId: replacement, role: 'owner' });
+    assert.equal((await inspect(owner)).supportReason, 'organization_last_owner');
+    assert.equal((await handover()).code, 'deletion_in_progress');
+    await release(owner, intent.attemptId);
+    const replacementIntent = await start(replacement, (await inspect(replacement)).scopeToken);
+    await release(replacement, replacementIntent.attemptId);
+    assert.equal((await handover()).code, 'deletion_in_progress');
+    await query('delete from account_deletion_requests where user_id=$1', [replacement]);
+    assert.equal((await organizationOp(owner, 'update', { organizationId, name: 'Blocked' })).code, 'deletion_in_progress');
+    assert.equal((await handover()).code, 'ok');
+    const refreshed = await inspect(owner);
+    assert.equal(refreshed.stage, 'billing_verified');
+    assert.equal((await start(owner, consent.scopeToken)).code, 'scope_changed');
+    assert.equal((await start(owner, refreshed.scopeToken)).stage, 'billing_verified');
+    await hardDelete(owner);
+    assert.equal(await scalar('select role from organization_members where user_id=$1', [replacement]), 'owner');
+  });
+
+  await t.test('an expired deletion lease still permits closing an eligible workspace', async () => {
+    const owner = await user(), coOwner = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Closure recovery' });
+    await sendOrganizationInvite(owner, organizationId, coOwner, 'owner');
+    await organizationOp(coOwner, 'accept-invites');
+    const intent = await start(owner, (await inspect(owner)).scopeToken);
+    assert.equal(intent.code, 'started');
+    await organizationOp(coOwner, 'member-remove', { organizationId, userId: coOwner });
+    const close = () => organizationOp(owner, 'update', { organizationId, delete: true });
+    assert.equal((await close()).code, 'deletion_in_progress');
+    await query("update account_deletion_requests set leased_until=now()-interval '1 second' where user_id=$1", [owner]);
+    assert.equal((await close()).deleted, true);
+    const eligible = await inspect(owner);
+    assert.equal(eligible.reference, intent.reference);
+    assert.equal((await start(owner, eligible.scopeToken)).code, 'started');
+  });
+
+  await t.test('revocation releases seats and losing invite authority revokes pending invitations', async () => {
+    const owner = await user(), admin = await user(), recipient = await user(), next = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Invite authority' });
+    await query('update organizations set seat_limit=3 where id=$1', [organizationId]);
+    await sendOrganizationInvite(owner, organizationId, admin, 'admin');
+    await organizationOp(admin, 'accept-invites');
+    const { inviteId } = await sendOrganizationInvite(owner, organizationId, recipient, 'owner');
+    const revoke = actor => organizationOp(actor, 'invite-revoke', { organizationId, inviteId });
+    assert.equal((await revoke(admin)).code, 'forbidden');
+    assert.equal((await revoke(owner)).code, 'ok');
+    assert.equal((await revoke(owner)).code, 'ok');
+    assert.equal((await organizationOp(recipient, 'accept-invites')).acceptedCount, 0);
+    const pending = await sendOrganizationInvite(admin, organizationId, next, 'admin');
+    assert.equal(pending.code, 'ok');
+    await organizationOp(owner, 'member-role', { organizationId, userId: admin, role: 'member' });
+    assert.ok(await scalar('select revoked_at from organization_invites where id=$1', [pending.inviteId]));
+    await query('update organization_invites set revoked_at=null where id=$1', [pending.inviteId]);
+    assert.equal((await organizationOp(next, 'accept-invites')).acceptedCount, 0);
+    assert.ok(await scalar('select revoked_at from organization_invites where id=$1', [pending.inviteId]));
+    assert.equal((await sendOrganizationInvite(owner, organizationId, recipient)).code, 'ok');
+  });
+
+  await t.test('account deletion removes recipient details and revokes unaccepted invites the account issued', async () => {
+    const owner = await user(), leaving = await user(), invited = await user();
+    let { organizationId } = await organizationOp(owner, 'create', { name: 'Member departure' });
+    const { inviteId: accepted } = await sendOrganizationInvite(owner, organizationId, leaving, 'admin');
+    await organizationOp(leaving, 'accept-invites');
+    const { inviteId: issued } = await sendOrganizationInvite(leaving, organizationId, invited);
+    ({ organizationId } = await organizationOp(owner, 'create', { name: 'Pending recipient' }));
+    await query('update organizations set seat_limit=2 where id=$1', [organizationId]);
+    const { inviteId: pending } = await sendOrganizationInvite(owner, organizationId, leaving);
+    const intent = await start(leaving, (await inspect(leaving)).scopeToken);
+    await mark(leaving, intent.attemptId);
+    await hardDelete(leaving);
+    assert.deepEqual(await query('select member_email, accepted_by_user_id from organization_invites where id=$1', [accepted]),
+      [{ member_email: '', accepted_by_user_id: null }]);
+    assert.deepEqual(await query('select id from organization_invites where id=$1', [pending]), []);
+    assert.ok(await scalar('select revoked_at from organization_invites where id=$1', [issued]));
+    assert.equal((await organizationOp(invited, 'accept-invites')).acceptedCount, 0);
+    assert.equal((await sendOrganizationInvite(owner, organizationId, invited)).code, 'ok');
+  });
+
+  await t.test('guarded Auth deletion waits for an in-flight invitation to its email and removes it', { skip: !db.native }, async () => {
+    const owner = await user(), leaving = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Invite cleanup race' });
+    const intent = await start(leaving, (await inspect(leaving)).scopeToken);
+    await mark(leaving, intent.attemptId);
+    const issuer = await db.connection(), deleter = await db.connection();
+    let pending;
+    try {
+      await issuer.query('begin');
+      const result = await issuer.query(organizationSql, [
+        owner, 'invite', JSON.stringify({ organizationId, email: email(leaving), role: 'member' }),
+      ]);
+      const { code, inviteId } = result.rows[0].result;
+      assert.equal(code, 'ok');
+      const { rows: [{ pid }] } = await deleter.query('select pg_backend_pid() as pid');
+      pending = deleter.query('delete from auth.users where id=$1 returning id', [leaving]);
+      void pending.catch(() => {});
+      let waits = false;
+      for (let attempt = 0; attempt < 80 && !waits; attempt++) {
+        waits = await scalar("select wait_event_type='Lock' and wait_event='advisory' from pg_stat_activity where pid=$1", [pid]);
+        if (!waits) await delay(20);
+      }
+      assert.ok(waits, 'Auth deletion must wait for the recipient invitation lock');
+      await issuer.query('commit');
+      assert.deepEqual((await pending).rows, [{ id: leaving }]);
+      assert.deepEqual(await query('select id from organization_invites where id=$1', [inviteId]), []);
+    } finally {
+      await issuer.query('rollback');
+      await pending?.catch(() => {});
+      await Promise.all([issuer.close(), deleter.close()]);
+    }
+  });
+
+  await t.test('only organisation owners and admins can permanently delete its projects', async () => {
+    const owner = await user(), admin = await user(), member = await user(), viewer = await user();
+    const { organizationId } = await organizationOp(owner, 'create', { name: 'Project deletion roles' });
+    for (const [actor, role] of [[admin, 'admin'], [member, 'member'], [viewer, 'viewer']]) {
+      await sendOrganizationInvite(owner, organizationId, actor, role);
+      await organizationOp(actor, 'accept-invites');
+    }
+    const remove = (actor, projectId) => db.transaction(async session => {
+      await session.query("select set_config('request.jwt.claim.sub', $1, true)", [actor]);
+      await session.exec('set local role authenticated');
+      return (await session.query('delete from projects where id=$1 returning id', [projectId])).rows;
+    });
+    const projectId = await project(owner);
+    assert.equal((await organizationOp(owner, 'assign-project', { organizationId, projectId })).code, 'ok');
+    assert.deepEqual(await remove(member, projectId), []);
+    assert.deepEqual(await remove(viewer, projectId), []);
+    assert.deepEqual(await remove(admin, projectId), [{ id: projectId }]);
+    const other = await project(admin);
+    assert.equal((await organizationOp(admin, 'assign-project', { organizationId, projectId: other })).code, 'ok');
+    assert.deepEqual(await remove(owner, other), [{ id: other }]);
+    const personal = await project(member);
+    assert.deepEqual(await remove(member, personal), [{ id: personal }]);
   });
 
   await t.test('transfers protect household data, enforce the workspace plan, and retain manual tasks', async () => {
