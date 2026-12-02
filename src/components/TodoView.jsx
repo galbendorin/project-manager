@@ -248,7 +248,11 @@ const TodoView = ({
     const fallbackDay = bucketKey.startsWith('calendar:') ? bucketKey.slice(9) : focusView === 'today' || focusView === 'tomorrow' ? getTodoCreationDueDate('today', today, focusView) : '';
     const dueDate = isMatrixCreation(bucketKey) ? '' : getTodoCreationDueDate(bucketKey, today, focusView);
     const stored = creationDrafts.owner === currentUserId ? creationDrafts.values[bucketKey] : undefined;
-    const projectId = stored?.projectExplicit && stored.projectContext === creationProjectContext ? stored.projectId : defaultCreationProjectId;
+    const defaultOrganization = getProject(defaultCreationProjectId)?.organization_id;
+    const viewerDefault = defaultOrganization && organizationMemberships?.some(entry =>
+      entry.organizationId === defaultOrganization && entry.role === 'viewer');
+    const projectId = stored?.projectExplicit && stored.projectContext === creationProjectContext
+      ? stored.projectId : viewerDefault ? null : defaultCreationProjectId;
     return { dueDate, workDay: dueDate || fallbackDay, fallbackDay, repeat: 'none', quadrant: bucketKey.startsWith('matrix:') ? bucketKey.slice(7) : DEFAULT_MATRIX_QUADRANT, ...stored, projectId };
   };
   const changeCreationDraft = (bucketKey, patch) => {
@@ -392,23 +396,35 @@ const TodoView = ({
     });
   }, [currentProject, projectOptions]);
 
+  const getProject = useCallback(projectId => projectId === currentProject?.id ? currentProject
+    : sourceCurrent ? projectOptions.find(item => item.id === projectId) : null, [currentProject, projectOptions, sourceCurrent]);
   const canEditProject = useCallback((projectId) => {
     if (readOnly || isExternalView) return false;
     if (!projectId || projectId === 'other') return true;
-    const project = projectId === currentProject?.id ? currentProject
-      : sourceCurrent ? projectOptions.find(item => item.id === projectId) : null;
+    const project = getProject(projectId);
     if (!project) return false;
     if (!project.organization_id) return true;
     return Boolean(organizationMemberships?.some(entry => entry.organizationId === project.organization_id
       && ['owner', 'admin', 'member'].includes(entry.role)));
-  }, [currentProject, isExternalView, organizationMemberships, projectOptions, readOnly, sourceCurrent]);
+  }, [getProject, isExternalView, organizationMemberships, readOnly]);
+  useEffect(() => {
+    if (usingFallbackSession && organizationAccessConfirmed) activeSession.setOrganizationMemberships(currentUserId, organizationMemberships || []);
+  }, [activeSession, currentUserId, organizationAccessConfirmed, organizationMemberships, usingFallbackSession]);
   const canEditTodo = useCallback(todo => Boolean(todo && canEditProject(todo.projectId)
     && canEditProject(todo.planLink?.projectId || todo.meta?.projectPlanLink?.projectId)), [canEditProject]);
-  const accessRef = useRef({ canEditTodo, canEditProject });
-  accessRef.current = { canEditTodo, canEditProject };
-  const isOrganizationTodo = todo => Boolean(todo?.projectId && (todo.projectId === currentProject?.id
-    ? currentProject.organization_id : projectOptions.find(item => item.id === todo.projectId)?.organization_id));
+  const projectOrganization = projectId => getProject(projectId)?.organization_id ?? null;
+  const getTaskOrganizationIds = todo => [...new Set([
+    projectOrganization(todo?.projectId),
+    projectOrganization(todo?.planLink?.projectId || todo?.meta?.projectPlanLink?.projectId),
+  ].filter(Boolean))];
+  const canAssignTodo = (todo, projectId) => canEditTodo(todo) && canEditProject(projectId)
+    && projectOrganization(todo.projectId) === projectOrganization(projectId);
+  const accessRef = useRef({ canEditTodo, canAssignTodo, getTaskOrganizationIds });
+  accessRef.current = { canEditTodo, canAssignTodo, getTaskOrganizationIds };
+  const isOrganizationTodo = todo => getTaskOrganizationIds(todo).length > 0;
   const canPlanTodo = todo => canEditTodo(todo) && !(todo.isDerived && isOrganizationTodo(todo));
+  const canChangePlanLink = todo => canEditTodo(todo) && !isOrganizationTodo(todo);
+  const canReorderTodo = todo => canEditTodo(todo) && !(todo.isDerived && isOrganizationTodo(todo));
   const writableProjects = projectOptions.filter(item => canEditProject(item.id));
   const canWrite = !isExternalView && !readOnly;
   const supportsKanban = !currentProject?.organization_id;
@@ -737,6 +753,7 @@ const TodoView = ({
     handleTodoReorderDragEnd,
   } = useTodoReorder({
     bucketSections,
+    canReorderTodo,
     handleUpdateTodo,
     isExternalView: !canWrite,
     moveCardToPosition,
@@ -813,8 +830,11 @@ const TodoView = ({
   const checklistSupported = !isOrganizationTodo(selectedTodo);
   const selectedTodoCanEditChecklist = checklistSupported && canEditTodo(selectedTodo) && selectedTodo?.status !== 'Done';
   const selectedPlanningControls = selectedTodo && canPlanTodo(selectedTodo) && selectedTodo.status !== 'Done' ? <TaskPlanningControls presentation="editor" key={taskViewIdentity(selectedTodo)} todo={selectedTodo} matrix={personalPlan} today={today} deadlinePending={Boolean(currentDeadlineSaves[selectedTodo._id])} draft={currentDrafts[taskViewIdentity(selectedTodo)]} onDraftChange={(field, value, expected) => updatePlanningDraft(selectedTodo, field, value, expected)} onUpdateTodo={handleUpdateTodo} onOpenSourceTodo={onOpenSourceTodo} onNotice={setPlanNotice} /> : null;
-  const selectedSourcePlanControls = !isExternalView && selectedTodo && (onMoveToPlan || selectedTodo.planLink || selectedTodo.meta?.projectPlanLink) ? <TaskPlanSourceControls key={`promotion:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={writableProjects} onMove={canEditTodo(selectedTodo) ? onMoveToPlan : undefined} onOpen={onOpenPlan} onReturn={canEditTodo(selectedTodo) ? onReturnFromPlan : undefined} /> : null;
-  const selectedProjectAssignment = selectedTodo ? <TaskProjectAssignment key={`assignment:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={writableProjects} canEdit={selectedTodoCanEdit} onUpdateTodo={handleUpdateTodo} /> : null;
+  const selectedPlanLink = selectedTodo?.planLink || selectedTodo?.meta?.projectPlanLink;
+  const selectedCanChangePlanLink = canChangePlanLink(selectedTodo);
+  const selectedSourcePlanControls = !isExternalView && selectedTodo && (selectedPlanLink || (selectedCanChangePlanLink && onMoveToPlan))
+    ? <TaskPlanSourceControls key={`promotion:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={writableProjects.filter(item => !item.organization_id)} onMove={selectedCanChangePlanLink ? onMoveToPlan : undefined} onOpen={onOpenPlan} onReturn={selectedCanChangePlanLink ? onReturnFromPlan : undefined} /> : null;
+  const selectedProjectAssignment = selectedTodo ? <TaskProjectAssignment key={`assignment:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={writableProjects.filter(item => canAssignTodo(selectedTodo, item.id))} allowUnassigned={canAssignTodo(selectedTodo, null)} canEdit={selectedTodoCanEdit} onUpdateTodo={handleUpdateTodo} /> : null;
   const retryAllProjects = () => {
     setSourceReloadNonce((value) => value + 1);
     void personalPlan.reload();
@@ -874,7 +894,7 @@ const TodoView = ({
           onRetryAllProjects={retryAllProjects}
           personalPlan={personalPlan}
           planNotice={planNotice}
-          recurringRecoveries={recurringRecoveries}
+          recurringRecoveries={recurringRecoveries.filter(record => canEditTodo(record.sourceTodo))}
           retryRecurringRecovery={retryRecurringRecovery}
           scope={scope}
           sessionAlert={sessionAlert}

@@ -360,6 +360,7 @@ export function useTodoKanbanBoard({
       return;
     }
 
+    if (!enabled || currentProject?.organization_id || todo.projectId !== projectId || isExternalView) return;
     const firstColumnId = normalizedColumns[0]?.id || null;
     const cardKey = buildTodoCardKey(todo);
     const existingOverride = cardOverrides[cardKey];
@@ -397,7 +398,7 @@ export function useTodoKanbanBoard({
       setKanbanMessage('Unable to save this task order right now.');
       void loadCardOverrides();
     }
-  }, [cardOverrides, currentUserId, isExternalView, loadCardOverrides, normalizedColumns, onUpdateTodo, projectId]);
+  }, [cardOverrides, currentProject?.organization_id, currentUserId, enabled, isExternalView, loadCardOverrides, normalizedColumns, onUpdateTodo, projectId]);
 
   const renameColumn = useCallback(async (columnId, title) => {
     const trimmedTitle = String(title || '').trim();

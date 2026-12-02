@@ -95,7 +95,7 @@ const SIMULATOR_OPTIONS = [
 export { PLAN_LIMITS, ALL_TABS, SIMULATOR_OPTIONS };
 
 export const PlanProvider = ({ children }) => {
-  const { user } = useAuth();
+  const { user, taskCompletionSession } = useAuth();
   // Token refreshes may replace the auth user object without changing accounts.
   // Keep confirmed access while that account revalidates in the background.
   const userId = user?.id || null;
@@ -270,7 +270,9 @@ export const PlanProvider = ({ children }) => {
       if (!current()) return;
       if (error) {
         if (['42P01', 'PGRST205', 'PGRST200'].includes(error.code)) {
-          setOrganizationAccess({ userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable: false, schemaAvailable: false });
+          setOrganizationAccess(previous => previous?.userId === userId && previous.schemaAvailable
+            ? { ...previous, unavailable: true }
+            : { userId, memberships: EMPTY_ORGANIZATION_MEMBERSHIPS, unavailable: false, schemaAvailable: false });
         } else {
           retainUnavailableMemberships();
         }
@@ -279,12 +281,13 @@ export const PlanProvider = ({ children }) => {
       const memberships = (data ?? [])
         .filter(row => row.organizations?.id === row.organization_id && ['owner', 'admin', 'member', 'viewer'].includes(row.role))
         .map(row => ({ organizationId: row.organization_id, role: row.role, organization: row.organizations }));
+      taskCompletionSession?.setOrganizationMemberships(userId, memberships);
       setOrganizationAccess({ userId, memberships, unavailable: false, schemaAvailable: true });
       return memberships;
     } catch {
       if (current()) retainUnavailableMemberships();
     }
-  }, [userId]);
+  }, [taskCompletionSession, userId]);
 
   useEffect(() => {
     setAccessUserId(userId);

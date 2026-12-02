@@ -55,8 +55,12 @@ export function useTodoCompletionWorkflow({
   const supportsAtomicRecurringRpcRef = useRef(true);
 
   const retryRecurringRecovery = useCallback(async (pendingRecord, expectedScope = null) => {
-    const scopeToken = expectedScope || activeSession.getScope();
-    if (!scopeToken || !scopeToken.isCurrent() || !pendingRecord?.id || !accessRef.current.canEditTodo(pendingRecord.sourceTodo)) {
+    if (!pendingRecord?.id || (mountedRef.current && !accessRef.current.canEditTodo(pendingRecord.sourceTodo))) {
+      return { ok: false, cancelled: true };
+    }
+    const organizationIds = pendingRecord.organizationIds ?? expectedScope?.organizationIds ?? accessRef.current.getTaskOrganizationIds(pendingRecord.sourceTodo);
+    const scopeToken = activeSession.getTaskScope(organizationIds, expectedScope || activeSession.getScope());
+    if (!scopeToken) {
       return { ok: false, cancelled: true };
     }
 
@@ -150,8 +154,8 @@ export function useTodoCompletionWorkflow({
       return { ok: false, error };
     }
   }, [
-
-    accessRef,    activeSession,
+    accessRef,
+    activeSession,
     applyManualMutationResultRef,
     isWorkspaceMountedRef,
     mountedRef,
@@ -394,7 +398,7 @@ export function useTodoCompletionWorkflow({
       }
     }
 
-    if (!accessRef.current.canEditTodo(effectiveTodo)) return { ok: false, cancelled: true };
+    if (mountedRef.current && !accessRef.current.canEditTodo(effectiveTodo)) return { ok: false, cancelled: true };
     if (!effectiveTodo.isDerived) {
       if (preFlushPromise) {
         const flushed = await preFlushPromise;
@@ -466,6 +470,7 @@ export function useTodoCompletionWorkflow({
         activeSession.recordRecurringRecovery({
           ...result.followUpPending,
           error: `Completed “${effectiveTodo.title || 'Untitled'}”, but its next recurring occurrence did not save. Retry without creating a duplicate.`,
+          organizationIds: sessionScope.organizationIds ?? [],
           retry: () => retryRecurringRecovery(result.followUpPending, sessionScope),
         }, sessionScope);
       } else {
@@ -504,8 +509,8 @@ export function useTodoCompletionWorkflow({
 
     return await completeCrossProjectTodo(effectiveTodo, sessionScope, targetProjectId);
   }, [
-
-    accessRef,    activeSession,
+    accessRef,
+    activeSession,
     allTodoItemsRef,
     completeCrossProjectTodo,
     currentProjectRef,
@@ -541,11 +546,13 @@ export function useTodoCompletionWorkflow({
       return;
     }
 
+    const taskScope = activeSession.getTaskScope(accessRef.current.getTaskOrganizationIds(todo));
+    if (!taskScope) return;
     activeSession.clearAlert();
     let preFlushPromise = null;
     if (!todo.isDerived && textDrafts.hasUnsaved(todo)) {
       preFlushPromise = textDrafts.flushBeforeComplete(todo);
-      const scopeAtSchedule = activeSession.getScope();
+      const scopeAtSchedule = taskScope;
       void preFlushPromise.then((flushed) => {
         if (!flushed?.ok && scopeAtSchedule?.isCurrent() && activeSession.isPending(key)) {
           activeSession.cancel(key);
@@ -565,11 +572,12 @@ export function useTodoCompletionWorkflow({
       bucketKey,
       displayIndex,
       delayMs: isMobile ? MOBILE_COMPLETE_DELAY_MS : DESKTOP_COMPLETE_DELAY_MS,
+      scope: taskScope,
       commit: (scopeToken) => persistCompletedTodo(todo, scopeToken, preFlushPromise),
     });
   }, [
-
-    accessRef,    activeSession,
+    accessRef,
+    activeSession,
     deadlineOperations,
     isExternalView,
     isMobile,
@@ -586,7 +594,7 @@ export function useTodoCompletionWorkflow({
       return handleUpdateTodo(todo._id, 'status', nextStatus);
     }
 
-    const scopeSnapshot = activeSession.getScope();
+    const scopeSnapshot = activeSession.getTaskScope(accessRef.current.getTaskOrganizationIds(todo));
     if (!scopeSnapshot || !scopeSnapshot.isCurrent()) return null;
 
     const key = taskViewIdentity(todo);
@@ -633,6 +641,7 @@ export function useTodoCompletionWorkflow({
         activeSession.recordRecurringRecovery({
           ...result.followUpPending,
           error: `Completed “${effectiveTodo.title || 'Untitled'}”, but its next recurring occurrence did not save. Retry without creating a duplicate.`,
+          organizationIds: scopeSnapshot.organizationIds ?? [],
           retry: () => retryRecurringRecovery(result.followUpPending, scopeSnapshot),
         }, scopeSnapshot);
       } else {
@@ -646,8 +655,8 @@ export function useTodoCompletionWorkflow({
       }
     }
   }, [
-
-    accessRef,    activeSession,
+    accessRef,
+    activeSession,
     currentOwner,
     currentUserId,
     handleUpdateTodo,

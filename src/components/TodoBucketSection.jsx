@@ -100,7 +100,7 @@ const TodoListCard = ({
   const isPendingCompletion = Object.prototype.hasOwnProperty.call(pendingCompletedTodos, taskViewIdentity(todo));
   const canDelete = !isExternalView && canEditTodo(todo) && !todo.isDerived && todo.status !== 'Done';
   const canDragTodo = !isExternalView && canEditTodo(todo) && typeof canReorderTodo === 'function' && canReorderTodo(todo);
-  const canMove = !isExternalView && canEditTodo(todo) && todo.status !== 'Done';
+  const canMove = !isExternalView && canDragTodo && todo.status !== 'Done';
   const canMoveUp = canDragTodo && canMoveTodo?.(todo, -1);
   const canMoveDown = canDragTodo && canMoveTodo?.(todo, 1);
 

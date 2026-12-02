@@ -33,9 +33,9 @@ export function useTodoMutations({
   }, [setAllProjectManualTodos, sourceMutationRevision]);
 
   const handleUpdateTodo = useCallback(async (todoId, key, value, options) => {
-    if (!onUpdateTodo || currentOwner.current !== currentUserId) return null;
+    if (!mountedRef.current || !onUpdateTodo || currentOwner.current !== currentUserId) return null;
     const originalTodo = options?.todoOverride || allTodoItems.find((todo) => (todo._id || todo.id) === todoId) || null;
-    if (!accessRef.current.canEditTodo(originalTodo) || (key === 'projectId' && !accessRef.current.canEditProject(value))) return null;
+    if (!accessRef.current.canEditTodo(originalTodo) || (key === 'projectId' && !accessRef.current.canAssignTodo(originalTodo, value))) return null;
     const operationScope = deadlineOperations.current;
     if (operationScope.ids.has(todoId)) return null;
     const confirmedDateWrite = key === 'dueDate' && options?.requireConfirmation;
@@ -105,7 +105,7 @@ export function useTodoMutations({
   });
 
   const handleDeleteTodo = useCallback(async (todoId) => {
-    if (!onDeleteTodo || currentOwner.current !== currentUserId) return false;
+    if (!mountedRef.current || !onDeleteTodo || currentOwner.current !== currentUserId) return false;
     const operationScope = deadlineOperations.current;
     if (operationScope.ids.has(todoId)) { setPlanNotice('Wait for the task save before deleting this task.'); return false; }
     operationScope.ids.add(todoId);
@@ -141,6 +141,7 @@ export function useTodoMutations({
     currentOwner,
     currentUserId,
     deadlineOperations,
+    mountedRef,
     onDeleteTodo,
     setAllProjectManualTodos,
     setDeadlineSaves,

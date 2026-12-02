@@ -33,14 +33,12 @@ export default function TaskCompletionSessionOverlay({ session, userId }) {
 
   const retryRecoveryRecord = async (record) => {
     if (!record?.id) return { ok: false };
-    if (typeof record.retry === 'function') {
-      return await record.retry();
-    }
-
-    const scopeToken = session.getScope();
+    let scopeToken = session.getTaskScope(record.organizationIds);
     if (!scopeToken || !scopeToken.isCurrent() || scopeToken.userId !== userId) {
       return { ok: false, cancelled: true };
     }
+
+    if (typeof record.retry === 'function') return record.retry();
 
     session.setRecurringRecoveryRetrying(record.id, true, scopeToken);
 
@@ -49,6 +47,23 @@ export default function TaskCompletionSessionOverlay({ session, userId }) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         result = { ok: false, error: new Error('Reconnect to save the next recurring task.') };
       } else {
+        // Older recovery records predate the organisation scope metadata.
+        if (!record.organizationIds && record.sourceTodo?.projectId) {
+          const projectId = record.sourceTodo.projectId;
+          const readProject = fields => supabase.from('projects').select(fields).eq('id', projectId).maybeSingle();
+          let { data: project, error } = await readProject('id, organization_id');
+          if (['42703', 'PGRST204'].includes(error?.code) && error.message?.includes('organization_id')) {
+            ({ data: project, error } = await readProject('id'));
+          }
+          if (!scopeToken.isCurrent()) return { ok: false, cancelled: true };
+          if (error) throw new Error('Could not check access to the recurring task. Try again.');
+          const authorized = project?.id === projectId && session.getTaskScope(project.organization_id ? [project.organization_id] : [], scopeToken);
+          if (!authorized) {
+            session.clearRecurringRecovery(record.id);
+            return { ok: false, cancelled: true };
+          }
+          scopeToken = authorized;
+        }
         result = await recoverRecurringManualTodoFollowUp({
           client: supabase,
           userId,

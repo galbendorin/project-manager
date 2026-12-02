@@ -176,6 +176,17 @@ test('reconnect rechecks an open organisation even with focus refresh throttled'
   await tick();
   assert.equal(f.settle().currentProject, null);
   assert.match(f.settle().workspaceAccessNotice, /access.*has ended/);
+
+  f.window.dispatchEvent(new Event('online'));
+  const afterRemoval = f.requests.splice(0).find(request => request.kind === 'organization_members');
+  assert.ok(afterRemoval);
+  afterRemoval.resolve({ error: { code: '503' } });
+  await tick();
+  f.settle();
+  assert.equal(f.plan.organizationMembershipsUnavailable, true);
+  assert.equal(f.plan.organizationSchemaAvailable, true, 'refresh errors retain the confirmed membership snapshot');
+  assert.equal(f.plan.organizationMemberships.length, 0);
+  assert.equal(f.settle().currentProject, null);
 });
 
 test('a signed-out visitor keeps the requested tool for sign-in', async t => {

@@ -210,3 +210,95 @@ test('All Projects shows both workspaces and gates organisation tasks by the liv
     await act(async () => root.unmount());
   }
 });
+
+test('organisation Tasks only offer supported project moves, ordering, and add destinations', async () => {
+  const orgId = 'first-org';
+  const secondOrgId = 'second-org';
+  const personal = { id: projectId, name: 'Personal project', tasks: [], registers: {}, tracker: [] };
+  const orgProject = { ...personal, id: '66666666-6666-4666-8666-666666666666', name: 'Team project', organization_id: orgId,
+    registers: { actions: [{ _id: 'derived-action', description: 'Derived action', status: 'Open' }] } };
+  const teamDestination = { ...personal, id: '77777777-7777-4777-8777-777777777777', name: 'Same organisation', organization_id: orgId };
+  const otherDestination = { ...personal, id: '88888888-8888-4888-8888-888888888888', name: 'Another organisation', organization_id: secondOrgId };
+  const projects = [personal, orgProject, teamDestination, otherDestination];
+  const teamTask = { id, project_id: orgProject.id, title: 'Team task', status: 'Open' };
+  const unassigned = { id: '99999999-9999-4999-8999-999999999999', project_id: null, title: 'Other task', status: 'Open' };
+  let savedState = { scope: 'all', focusView: 'all' };
+  const storage = { getItem: key => key === 'pmworkspace:todo-command-state:v1' ? JSON.stringify(savedState) : null, setItem() {}, removeItem() {} };
+  const window = { localStorage: storage, sessionStorage: storage, setTimeout, clearTimeout, setInterval, clearInterval, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
+  const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  const transport = mockTransport(({ table }) => {
+    const data = table === 'projects' ? projects : table === 'manual_todos' ? [teamTask, unassigned] : [];
+    return { data, count: data.length };
+  });
+  const load = await sourceModules(transport, { window, document, navigator: { onLine: true } });
+  const TodoView = (await load('src/components/TodoView.jsx')).default;
+  const Bucket = (await load('src/components/TodoBucketSection.jsx')).default;
+  const Timeline = (await load('src/components/TodoBoardView.jsx')).default;
+  const Header = (await load('src/components/TodoViewHeaderControls.jsx')).default;
+  const Assignment = (await load('src/components/TaskProjectAssignment.jsx')).default;
+  const Plan = (await load('src/components/TaskPlanSourceControls.jsx')).default;
+  const Details = (await load('src/components/TodoDetailDialog.jsx')).default;
+  const writes = [];
+  const quickAdds = [];
+  const empty = [];
+  const noop = () => {};
+  const props = {
+    currentProject: personal, currentUserId: owner, todos: empty, projectData: empty, tracker: empty,
+    registers: personal.registers, organizationAccessConfirmed: true,
+    onMoveToPlan: noop,
+    onAddTodo: async payload => { quickAdds.push(payload); return null; },
+    onUpdateTodo: async (...args) => { writes.push(args); return null; },
+  };
+  const screen = (role, project = personal) => React.createElement(TodoView, {
+    ...props, currentProject: project, registers: project.registers,
+    organizationMemberships: [{ organizationId: orgId, role }, { organizationId: secondOrgId, role: 'admin' }],
+  });
+  let root;
+  await act(async () => { root = create(screen('member')); });
+  const buckets = () => root.root.findAllByType(Bucket);
+  const choose = async title => {
+    const bucket = buckets().find(item => item.props.displayItems.some(task => task.title === title));
+    await act(async () => bucket.props.setSelectedMobileTodo(bucket.props.displayItems.find(task => task.title === title)));
+  };
+  try {
+    await choose('Other task');
+    assert.deepEqual(Array.from(root.root.findByType(Plan).props.projects, item => item.id), [personal.id]);
+    assert.deepEqual(Array.from(root.root.findByType(Assignment).props.projects, item => item.id), [personal.id]);
+    await choose('Team task');
+    assert.equal(root.root.findAllByType(Plan).length, 0);
+    const assignment = root.root.findByType(Assignment);
+    assert.equal(assignment.props.allowUnassigned, false);
+    assert.deepEqual(Array.from(assignment.props.projects, item => item.id), [orgProject.id, teamDestination.id]);
+    const details = root.root.findByType(Details);
+    await act(async () => {
+      for (const destination of [null, personal.id, otherDestination.id]) {
+        assert.equal(await details.props.onUpdateTodo(id, 'projectId', destination), null);
+      }
+    });
+    assert.equal(writes.length, 0);
+    await act(async () => { await details.props.onUpdateTodo(id, 'projectId', teamDestination.id); });
+    assert.equal(writes[0][2], teamDestination.id);
+
+    await act(async () => root.update(screen('viewer')));
+    await act(async () => root.root.findByType(Header).props.setProjectFilter([orgProject.id]));
+    const bucket = buckets().find(item => item.props.displayItems.some(task => task.title === 'Team task'));
+    await act(async () => bucket.props.setQuickAddValue(bucket.props.bucket.key, 'New personal task'));
+    assert.equal(root.root.findByProps({ 'aria-label': 'Project for new task' }).props.value, 'other');
+    await act(async () => bucket.props.handleQuickAddSubmit(bucket.props.bucket.key));
+    assert.equal(quickAdds.length, 1);
+    assert.equal(quickAdds[0].projectId, null);
+
+    await act(async () => root.unmount());
+    root = null;
+    savedState = { scope: 'project', focusView: 'all' };
+    await act(async () => { root = create(screen('member', orgProject)); });
+    const derivedBucket = buckets().find(item => item.props.displayItems.some(task => task.title === 'Derived action'));
+    const derived = derivedBucket.props.displayItems.find(task => task.title === 'Derived action');
+    assert.equal(derivedBucket.props.canReorderTodo(derived), false);
+    await act(async () => root.root.findByType(Header).props.setViewMode('timeline'));
+    assert.equal(root.root.findByType(Timeline).props.canReorderTodo(derived), false);
+    assert.equal(transport.calls.some(request => request.table === 'task_board_cards' && request.operation === 'upsert'), false);
+  } finally {
+    if (root) await act(async () => root.unmount());
+  }
+});
