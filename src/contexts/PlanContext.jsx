@@ -60,7 +60,8 @@ export const ProjectPlanProvider = ({ project, children }) => {
       isTrialExpired: false,
       willCancel: false,
       isPastDue: false,
-      hasTabAccess: tabId => limits.fullAccessTabs === null || limits.fullAccessTabs.includes(tabId),
+      // Organisation members need the cross-project Tasks hub on every tier.
+      hasTabAccess: tabId => tabId === 'todo' || limits.fullAccessTabs === null || limits.fullAccessTabs.includes(tabId),
       canExport: limits.canExport,
       canImport: !isReadOnly && limits.canImport,
       canBaseline: !isReadOnly && limits.canBaseline,
@@ -315,11 +316,14 @@ export const PlanProvider = ({ children }) => {
     void loadFinanceHouseholdAccess();
   }, [loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadOrganizationMemberships, loadProfile, loadProjectCount, userId]);
 
-  const refreshProfileFromExternalChange = useCallback(({ force = false } = {}) => {
+  const refreshProfileFromExternalChange = useCallback(({ force = false, reconnected = false } = {}) => {
     if (!userId) return;
 
     const now = Date.now();
-    if (!force && !shouldRefreshAfterFocus(lastExternalRefreshAtRef.current, now, PROFILE_REFRESH_FRESHNESS_MS)) return;
+    if (!force && !shouldRefreshAfterFocus(lastExternalRefreshAtRef.current, now, PROFILE_REFRESH_FRESHNESS_MS)) {
+      if (reconnected) void loadOrganizationMemberships();
+      return;
+    }
 
     lastExternalRefreshAtRef.current = now;
     void loadProfile();
@@ -334,6 +338,7 @@ export const PlanProvider = ({ children }) => {
     const handleFocus = () => {
       refreshProfileFromExternalChange();
     };
+    const handleOnline = () => refreshProfileFromExternalChange({ reconnected: true });
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -342,7 +347,7 @@ export const PlanProvider = ({ children }) => {
     };
 
     window.addEventListener('focus', handleFocus);
-    window.addEventListener('online', handleFocus);
+    window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     let intervalId = null;
@@ -365,7 +370,7 @@ export const PlanProvider = ({ children }) => {
 
     return () => {
       window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('online', handleFocus);
+      window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
 
       if (intervalId) {

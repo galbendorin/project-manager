@@ -170,6 +170,7 @@ export function useProjectTodos({
   isOnline,
   now,
   projectId,
+  readOnly = false,
   setLastSaved,
   setOfflinePendingSync,
   setUsingOfflineSnapshot,
@@ -263,7 +264,7 @@ export function useProjectTodos({
   }, [effectiveSession, isOnline, projectId, userId]);
 
   useEffect(() => {
-    if (!projectId || !userId || !supportsManualTodosTableRef.current || !isOnline || !hasQueuedTodos) {
+    if (readOnly || !projectId || !userId || !supportsManualTodosTableRef.current || !isOnline || !hasQueuedTodos) {
       return undefined;
     }
 
@@ -593,9 +594,10 @@ export function useProjectTodos({
 
     void syncTodoQueue();
     return undefined;
-  }, [effectiveSession, hasQueuedTodos, isOnline, now, projectId, setLastSaved, setUsingOfflineSnapshot, todoQueueRetryToken, userId]);
+  }, [effectiveSession, hasQueuedTodos, isOnline, now, projectId, readOnly, setLastSaved, setUsingOfflineSnapshot, todoQueueRetryToken, userId]);
 
   const addTodo = useCallback(async (todoData = {}, { requireConfirmation = false, operationId } = {}) => {
+    if (readOnly || !creationSession.current.active) return null;
     const ts = now();
     const localTodoBase = createLocalManualTodo({ todoData, projectId, userId, ts });
     if (requireConfirmation && !isOnline) return null;
@@ -730,9 +732,10 @@ export function useProjectTodos({
     }));
     setOfflinePendingSync(true);
     return localTodo;
-  }, [isOnline, now, projectId, setOfflinePendingSync, userId]);
+  }, [isOnline, now, projectId, readOnly, setOfflinePendingSync, userId]);
 
   const updateTodo = useCallback(async (todoId, key, value, todoOverride = null, { requireConfirmation = false, followUpOperationId = null, sessionScope = null } = {}) => {
+    if (readOnly) return null;
     const todo = todoOverride || todos.find((item) => item._id === todoId);
     if (!todo) return null;
     if (requireConfirmation && (!userId || !supportsManualTodosTableRef.current || !isOnline || isOfflineTempId(todoId))) return null;
@@ -1002,9 +1005,10 @@ export function useProjectTodos({
       confirmed: true,
       ...(followUpError ? { followUpError: true, followUpPending } : {}),
     };
-  }, [effectiveSession, isOnline, now, projectId, setOfflinePendingSync, todos, userId]);
+  }, [effectiveSession, isOnline, now, projectId, readOnly, setOfflinePendingSync, todos, userId]);
 
   const retryRecurringFollowUp = useCallback(async (pendingRecord, { sessionScope = null } = {}) => {
+    if (readOnly || !creationSession.current.active) return { ok: false, error: 'This project is view only.' };
     const hookSession = creationSession.current;
     const authScope = sessionScope || effectiveSession?.getScope?.() || null;
     const isCurrent = () => (
@@ -1073,9 +1077,10 @@ export function useProjectTodos({
       updatedTodo: result.updatedTodo || null,
       followUpTodo: result.followUpTodo || null,
     };
-  }, [effectiveSession, isOnline, projectId, userId]);
+  }, [effectiveSession, isOnline, projectId, readOnly, userId]);
 
   const deleteTodo = useCallback(async (todoId) => {
+    if (readOnly || !creationSession.current.active) return false;
     const previousTodos = todos;
     const isOfflineDelete = !isOnline || isOfflineTempId(todoId);
     const droppedIds = isOfflineDelete
@@ -1108,7 +1113,7 @@ export function useProjectTodos({
     }
     effectiveSession?.clearRecurringRecoveriesForParent?.(todoId);
     return true;
-  }, [effectiveSession, isOnline, setOfflinePendingSync, todos, userId]);
+  }, [effectiveSession, isOnline, readOnly, setOfflinePendingSync, todos, userId]);
 
   return {
     addTodo,

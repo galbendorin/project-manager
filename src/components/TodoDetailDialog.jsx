@@ -52,7 +52,7 @@ export default function TodoDetailDialog({
     <button type="button" className="task-dialog-backdrop" onClick={requestClose} aria-label="Close task details" />
     <div ref={dialog} role="dialog" aria-modal="true" aria-label="Task details" tabIndex={-1} className="task-dialog-window">
       <header className="task-dialog-header">
-        <div className="task-dialog-heading"><h2 className={completed ? 'line-through' : ''}>{todo.title || 'Untitled'}</h2><div className="task-context"><span className={todo.isDerived ? '' : 'task-manual-context'}>{todo.isDerived ? `Read-only source: ${todo.source || 'Derived item'}` : 'Editable manual task'}</span><span className={`task-status ${statusClass?.(todo.status) || ""}`}>{todo.status || 'Open'}</span><TaskRecurrenceIndicator recurrence={todo.recurrence} /></div></div>
+        <div className="task-dialog-heading"><h2 className={completed ? 'line-through' : ''}>{todo.title || 'Untitled'}</h2><div className="task-context"><span className={todo.isDerived ? '' : 'task-manual-context'}>{todo.isDerived ? `Read-only source: ${todo.source || 'Derived item'}` : canEdit ? 'Editable manual task' : 'Read-only task'}</span><span className={`task-status ${statusClass?.(todo.status) || ""}`}>{todo.status || 'Open'}</span><TaskRecurrenceIndicator recurrence={todo.recurrence} /></div></div>
         <div className="task-dialog-header-actions"><button type="button" onClick={requestClose}>Close</button></div>
       </header>
       <div className="task-dialog-body">

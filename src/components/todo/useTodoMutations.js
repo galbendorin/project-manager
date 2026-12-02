@@ -5,6 +5,7 @@ import { matchesPreferenceSnapshot } from '../../utils/todoCalendar';
 import { mergeManualTodoCollections } from '../../utils/todoCommandCentre';
 
 export function useTodoMutations({
+  accessRef,
   allTodoItems,
   currentOwner,
   currentUserId,
@@ -33,6 +34,8 @@ export function useTodoMutations({
 
   const handleUpdateTodo = useCallback(async (todoId, key, value, options) => {
     if (!onUpdateTodo || currentOwner.current !== currentUserId) return null;
+    const originalTodo = options?.todoOverride || allTodoItems.find((todo) => (todo._id || todo.id) === todoId) || null;
+    if (!accessRef.current.canEditTodo(originalTodo) || (key === 'projectId' && !accessRef.current.canEditProject(value))) return null;
     const operationScope = deadlineOperations.current;
     if (operationScope.ids.has(todoId)) return null;
     const confirmedDateWrite = key === 'dueDate' && options?.requireConfirmation;
@@ -42,7 +45,6 @@ export function useTodoMutations({
       setDeadlineSaves((previous) => ({ owner: currentUserId, ids: { ...(previous.owner === currentUserId ? previous.ids : {}), [todoId]: true } }));
     }
     try {
-    const originalTodo = options?.todoOverride || allTodoItems.find((todo) => (todo._id || todo.id) === todoId) || null;
     if (options?.moveWorkDay && options.expectedPreference) {
       const preference = latestPersonalPlan.current.preferences[matrixReference(originalTodo)?.task_key];
       const expected = options.expectedPreference;
@@ -80,6 +82,7 @@ export function useTodoMutations({
       }
     }
   }, [
+    accessRef,
     allTodoItems,
     applyManualMutationResult,
     currentOwner,
@@ -109,8 +112,8 @@ export function useTodoMutations({
     setDeadlineSaves(previous => ({ owner: currentUserId, ids: { ...(previous.owner === currentUserId ? previous.ids : {}), [todoId]: true } }));
     try {
     const originalTodo = allTodoItems.find(todo => (todo._id || todo.id) === todoId);
-    if (originalTodo && !(await textDrafts.prepareDelete(originalTodo))) return false;
-    if (deadlineOperations.current !== operationScope || currentOwner.current !== currentUserId) return false;
+    if (!accessRef.current.canEditTodo(originalTodo) || !(await textDrafts.prepareDelete(originalTodo))) return false;
+    if (deadlineOperations.current !== operationScope || currentOwner.current !== currentUserId || !accessRef.current.canEditTodo(originalTodo)) return false;
     let deleted;
     try { deleted = await onDeleteTodo(todoId); }
     catch { deleted = false; }
@@ -133,6 +136,7 @@ export function useTodoMutations({
       }
     }
   }, [
+    accessRef,
     allTodoItems,
     currentOwner,
     currentUserId,

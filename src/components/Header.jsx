@@ -9,6 +9,7 @@ const Header = ({
   projectName = 'Project Management OS',
   moduleType,
   moduleCount,
+  readOnly = false,
   isExternalView, 
   onToggleExternalView, 
   onLoadTemplate,
@@ -36,7 +37,7 @@ const Header = ({
   const baselineMenuRef = useRef(null);
   const [showBaselineMenu, setShowBaselineMenu] = useState(false);
   const [baselineMenuStyle, setBaselineMenuStyle] = useState({ top: 0, left: 0 });
-  const { canBaseline, canExport, canImport, hasTabAccess } = usePlan();
+  const { canBaseline, canExport, canImport, hasTabAccess, organization } = usePlan();
   const isTimesheetTab = activeTab === 'timesheets';
 
   const updateBaselineMenuPosition = useCallback(() => {
@@ -220,7 +221,7 @@ const Header = ({
 
         {activeTab === 'schedule' ? (
           <div className="flex items-center gap-1.5 min-w-max lg:min-w-0 lg:flex-wrap">
-            {isDemoProject && (
+            {isDemoProject && !readOnly && (
               <>
                 <button
                   onClick={onShowDemoBenefits}
@@ -249,7 +250,7 @@ const Header = ({
             )}
 
             {/* Import button */}
-            {canImport && (
+            {canImport && !readOnly && (
               <>
                 <button
                   onClick={handleImportClick}
@@ -268,8 +269,9 @@ const Header = ({
               </>
             )}
 
-            <button
+            {!readOnly && <button
               ref={baselineButtonRef}
+              disabled={Boolean(organization && !canBaseline)}
               onClick={handleBaselineButtonClick}
               className={`shrink-0 text-[11px] font-medium px-2.5 py-1.5 rounded-md transition-all flex items-center gap-1.5 border ${
                 !canBaseline
@@ -278,7 +280,7 @@ const Header = ({
                     ? 'text-purple-700 border-purple-200 bg-purple-50 hover:bg-purple-100'
                     : 'text-slate-500 border-slate-200 hover:border-purple-300 hover:text-purple-600 hover:bg-purple-50'
               }`}
-              title={!canBaseline ? 'Baseline — Pro feature' : 'Open baseline options'}
+              title={canBaseline ? 'Open baseline options' : organization ? 'Contact a workspace owner or admin about baseline access' : 'Baseline — Pro feature'}
               aria-haspopup="menu"
               aria-expanded={showBaselineMenu}
             >
@@ -293,7 +295,7 @@ const Header = ({
               )}
               Baseline
               {canBaseline && <span className="text-[9px] ml-0.5">▾</span>}
-            </button>
+            </button>}
 
             <div className="hidden sm:block h-5 w-px bg-slate-200 mx-0.5" />
             <select
@@ -305,15 +307,15 @@ const Header = ({
               <option value="2week">2 Weeks</option>
               <option value="month">Monthly</option>
             </select>
-            <button
+            {!readOnly && <button
               onClick={onNewTask}
               className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium py-1.5 px-3 rounded-md transition-all flex items-center gap-1.5"
             >
               <span className="text-[13px] leading-none">+</span>
               New Task
-            </button>
+            </button>}
           </div>
-        ) : canAddEntry && addEntryLabel ? (
+        ) : !readOnly && canAddEntry && addEntryLabel ? (
           <button
             onClick={onAddRegisterItem}
             className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium py-1.5 px-3 rounded-md transition-all flex items-center gap-1.5"

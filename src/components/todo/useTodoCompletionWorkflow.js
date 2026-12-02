@@ -25,6 +25,7 @@ import {
 } from './todoViewHelpers';
 
 export function useTodoCompletionWorkflow({
+  accessRef,
   activeSession,
   allProjectsDataRef,
   allTodoItemsRef,
@@ -55,7 +56,7 @@ export function useTodoCompletionWorkflow({
 
   const retryRecurringRecovery = useCallback(async (pendingRecord, expectedScope = null) => {
     const scopeToken = expectedScope || activeSession.getScope();
-    if (!scopeToken || !scopeToken.isCurrent() || !pendingRecord?.id) {
+    if (!scopeToken || !scopeToken.isCurrent() || !pendingRecord?.id || !accessRef.current.canEditTodo(pendingRecord.sourceTodo)) {
       return { ok: false, cancelled: true };
     }
 
@@ -149,7 +150,8 @@ export function useTodoCompletionWorkflow({
       return { ok: false, error };
     }
   }, [
-    activeSession,
+
+    accessRef,    activeSession,
     applyManualMutationResultRef,
     isWorkspaceMountedRef,
     mountedRef,
@@ -392,7 +394,8 @@ export function useTodoCompletionWorkflow({
       }
     }
 
-    if (!effectiveTodo?.isDerived) {
+    if (!accessRef.current.canEditTodo(effectiveTodo)) return { ok: false, cancelled: true };
+    if (!effectiveTodo.isDerived) {
       if (preFlushPromise) {
         const flushed = await preFlushPromise;
         if (!sessionScope.isCurrent()) return { ok: false, cancelled: true };
@@ -501,7 +504,8 @@ export function useTodoCompletionWorkflow({
 
     return await completeCrossProjectTodo(effectiveTodo, sessionScope, targetProjectId);
   }, [
-    activeSession,
+
+    accessRef,    activeSession,
     allTodoItemsRef,
     completeCrossProjectTodo,
     currentProjectRef,
@@ -516,7 +520,7 @@ export function useTodoCompletionWorkflow({
   ]);
 
   const handleCompleteTodo = useCallback((todo, bucketKey, displayIndex) => {
-    if (!todo || isExternalView || !onCompleteTodo) return;
+    if (!accessRef.current.canEditTodo(todo) || isExternalView || !onCompleteTodo) return;
     if (todo.planLinkUnavailable) {
       activeSession.setAlert('The linked plan task is unavailable. Reload its source project before completing it.');
       return;
@@ -564,7 +568,8 @@ export function useTodoCompletionWorkflow({
       commit: (scopeToken) => persistCompletedTodo(todo, scopeToken, preFlushPromise),
     });
   }, [
-    activeSession,
+
+    accessRef,    activeSession,
     deadlineOperations,
     isExternalView,
     isMobile,
@@ -576,7 +581,7 @@ export function useTodoCompletionWorkflow({
   ]);
 
   const handleDetailStatusChange = useCallback(async (todo, nextStatus) => {
-    if (!todo || todo.status === nextStatus) return null;
+    if (!accessRef.current.canEditTodo(todo) || todo.status === nextStatus) return null;
     if (nextStatus !== 'Done') {
       return handleUpdateTodo(todo._id, 'status', nextStatus);
     }
@@ -641,7 +646,8 @@ export function useTodoCompletionWorkflow({
       }
     }
   }, [
-    activeSession,
+
+    accessRef,    activeSession,
     currentOwner,
     currentUserId,
     handleUpdateTodo,

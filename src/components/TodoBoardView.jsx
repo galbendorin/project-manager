@@ -90,6 +90,7 @@ const TodoBoardCard = ({
   onMoveTodo,
   pendingCompletedTodos,
   showCompletionTick,
+  canEditTodo = () => true,
   statusClass,
   todo,
   handleCompleteTodo,
@@ -98,9 +99,9 @@ const TodoBoardCard = ({
 }) => {
   const isCompleted = todo.status === 'Done';
   const isPendingCompletion = Object.prototype.hasOwnProperty.call(pendingCompletedTodos, taskViewIdentity(todo));
-  const canDelete = !isExternalView && !todo.isDerived && todo.status !== 'Done';
-  const canDragTodo = typeof canReorderTodo === 'function' && canReorderTodo(todo);
-  const canMove = !isExternalView && todo.status !== 'Done';
+  const canDelete = !isExternalView && canEditTodo(todo) && !todo.isDerived && todo.status !== 'Done';
+  const canDragTodo = canEditTodo(todo) && typeof canReorderTodo === 'function' && canReorderTodo(todo);
+  const canMove = !isExternalView && canEditTodo(todo) && todo.status !== 'Done';
   const canMoveUp = canDragTodo && canMoveTodo?.(todo, -1);
   const canMoveDown = canDragTodo && canMoveTodo?.(todo, 1);
 
@@ -138,7 +139,7 @@ const TodoBoardCard = ({
           </div>
         ) : null}
 
-        {showCompletionTick ? (
+        {showCompletionTick && canEditTodo(todo) ? (
           <div className="pt-0.5">
             <CompletionTickButton
               checked={isCompleted}
@@ -268,6 +269,7 @@ export default function TodoBoardView({
   setQuickAddProjectId,
   setQuickAddValue,
   showCompletionTick,
+  canEditTodo = () => true,
   showProjectPicker,
   showQuickAdd,
   statusClass,
@@ -366,6 +368,7 @@ export default function TodoBoardView({
                         onOpenTodo={onOpenTodo}
                         pendingCompletedTodos={pendingCompletedTodos}
                         showCompletionTick={showCompletionTick}
+                        canEditTodo={canEditTodo}
                         statusClass={statusClass}
                         todo={todo}
                       />

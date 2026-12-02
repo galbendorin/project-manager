@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import React from 'react';
 import { transformWithOxc } from 'vite';
 import * as appRouteManifest from '../utils/appRouteManifest.js';
+import { resolveOrganizationProjectPlan } from '../utils/planAccess.js';
 
 // Exercise the actual App route branches and callbacks with controlled hooks.
 // Lazy page contents and account services are irrelevant to the update notice.
@@ -33,7 +34,8 @@ function fixture({ path = '/shopping', pending = true, activation = Promise.reso
   const renderApp = vm.runInNewContext(`${code}\nApp`, {
     React, useState, useEffect, useCallback: callback => callback,
     lazy: () => () => null, Suspense: ({ children }) => children, window,
-    ...appRouteManifest,
+    ...appRouteManifest, resolveOrganizationProjectPlan,
+    supabase: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: project, error: null }) }) }) }) },
     useAuth: () => ({ user: { id: 'test-owner', email: 'owner@example.test' }, loading: false }),
     usePlan: () => ({ householdToolsEnabled: true, financeToolsEnabled: true, loading: false }),
     ProjectPlanProvider: ({ children }) => children,
@@ -83,9 +85,10 @@ test('unknown authenticated path renders clean fallback while preserving update 
   assert.match(fallbackSerialized, /Back to projects/);
   assert.equal(button(rendered)?.props.children, 'Update now');
 });
-test('the project workspace retains its update action', () => {
+test('the project workspace retains its update action', async () => {
   const f = fixture({ path: '/', project: { id: 'test-project' } });
   f.render(); f.flush();
+  await new Promise(setImmediate);
   assert.equal(button(f.render())?.props.children, 'Update now');
 });
 test('Shopping displays an update that arrives after the page opens', () => {

@@ -157,3 +157,56 @@ test('assignment confirms in the task page when the current project filter remov
     assert.ok(root.root.findAll((node) => node.props.role === 'status').some((node) => node.children.join('').includes('Project saved: Synthetic IKO project.')));
   } finally { await act(async () => root.unmount()); }
 });
+
+test('All Projects shows both workspaces and gates organisation tasks by the live role', async () => {
+  const organizationId = '55555555-5555-4555-8555-555555555555';
+  const currentProject = { id: projectId, name: 'Personal project', tasks: [], registers: {}, tracker: [] };
+  const org = { id: '66666666-6666-4666-8666-666666666666', name: 'Organisation project', organization_id: organizationId, tasks: [] };
+  const sharedTask = { id, project_id: org.id, title: 'Shared task', status: 'Open' };
+  const privateTask = { id: '77777777-7777-4777-8777-777777777777', project_id: projectId, title: 'Personal task', status: 'Open' };
+  const read = { projects: [currentProject, org], manual_todos: [sharedTask, privateTask] };
+  const storage = { getItem: key => key === 'pmworkspace:todo-command-state:v1' ? '{"scope":"all","focusView":"all"}' : null, setItem() {}, removeItem() {} };
+  const window = { localStorage: storage, sessionStorage: storage, setTimeout, clearTimeout, setInterval, clearInterval, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
+  const transport = mockTransport(({ table }) => ({ data: read[table] || [], count: read[table]?.length ?? 0 }));
+  const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  const load = await sourceModules(transport, { window, document, navigator: { onLine: true } });
+  const TodoView = (await load('src/components/TodoView.jsx')).default;
+  const Bucket = (await load('src/components/TodoBucketSection.jsx')).default;
+  const Dialog = (await load('src/components/TodoDetailDialog.jsx')).default;
+  const empty = [];
+  const writes = [];
+  const screen = role => React.createElement(TodoView, {
+    currentProject, currentUserId: owner, todos: empty, projectData: empty, tracker: empty,
+    registers: currentProject.registers, isExternalView: false, organizationAccessConfirmed: true,
+    organizationMemberships: role ? [{ organizationId, role }] : empty,
+    onUpdateTodo: async (...args) => { writes.push(args); return null; },
+    onDeleteTodo: async (...args) => { writes.push(args); return false; },
+  });
+  let root;
+  await act(async () => { root = create(screen('viewer')); });
+  try {
+    const buckets = () => root.root.findAllByType(Bucket);
+    const tasks = () => buckets().flatMap(node => [...node.props.displayItems]);
+    assert.deepEqual(tasks().map(task => task.title).sort(), ['Personal task', 'Shared task']);
+    const source = buckets().find(node => node.props.displayItems.some(task => task._id === id));
+    const shared = tasks().find(task => task._id === id);
+    const personal = tasks().find(task => task.title === 'Personal task');
+    assert.equal(source.props.canEditTodo(shared), false);
+    assert.equal(source.props.canEditTodo(personal), true);
+    await act(async () => source.props.setSelectedMobileTodo(shared));
+    assert.equal(root.root.findByType(Dialog).props.canEdit, false);
+    await act(async () => {
+      await root.root.findByType(Dialog).props.onUpdateTodo(id, 'title', 'Changed');
+      await root.root.findByType(Dialog).props.onDeleteTodo(id);
+    });
+    assert.deepEqual(writes, []);
+    await act(async () => root.update(screen('member')));
+    assert.equal(root.root.findByType(Dialog).props.canEdit, true);
+    assert.equal(root.root.findByType(Dialog).props.checklistCanEdit, false);
+    await act(async () => root.update(screen(null)));
+    assert.deepEqual(tasks().map(task => task.title), ['Personal task']);
+    assert.equal(root.root.findAllByType(Dialog).length, 0);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

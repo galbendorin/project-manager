@@ -46,6 +46,7 @@ export function useProjectPersistence({
   now,
   projectData,
   projectId,
+  readOnly = false,
   registers,
   setBaselineState,
   setLastSaved,
@@ -88,7 +89,8 @@ export function useProjectPersistence({
   const statusReportRef = useRef(createEmptyStatusReport());
   const lastPersistedPlanSignatureRef = useRef('');
   const lastPersistedCollaborativeSignatureRef = useRef('');
-  const snapshotKey = buildProjectSnapshotKey(projectId, userId || 'anon');
+  // Keep the editor's pending offline work separate from the viewer snapshot.
+  const snapshotKey = buildProjectSnapshotKey(projectId, userId || 'anon') + (readOnly ? ':viewer' : '');
   const planSignature = buildProjectPlanSignature({ projectData, tracker, baseline });
   const collaborativeSignature = buildProjectCollaborativeSignature({ registers, statusReport });
   livePlanState.current = { projectId, userId, planSignature, collaborativeSignature, blocked: !isOnline || loadingData || readyProjectId !== projectId || saving || saveConflict || Boolean(saveError) || projectSyncQueue.length > 0 || todoQueue.length > 0 || syncingProjectQueueRef.current || planSignature !== lastPersistedPlanSignatureRef.current || collaborativeSignature !== lastPersistedCollaborativeSignatureRef.current };
@@ -244,7 +246,7 @@ export function useProjectPersistence({
   }, [loadProject]);
 
   useEffect(() => {
-    if (!projectId || !initialLoadDone.current || saveConflict || planTransactionRef.current) return undefined;
+    if (readOnly || !projectId || !initialLoadDone.current || saveConflict || planTransactionRef.current) return undefined;
 
     if (saveTimeoutRef.current) {
       window.clearTimeout(saveTimeoutRef.current);
@@ -278,7 +280,7 @@ export function useProjectPersistence({
     }
 
     saveTimeoutRef.current = window.setTimeout(async () => {
-      if (planTransactionRef.current) return;
+      if (!mounted.current || planTransactionRef.current) return;
       setSaving(true);
       setSaveError(null);
       const updateData = buildProjectUpdatePayload({
@@ -331,6 +333,7 @@ export function useProjectPersistence({
     projectId,
     projectSyncQueue.length,
     projectSyncRetryToken,
+    readOnly,
     registers,
     saveConflict,
     setLastSaved,
@@ -401,7 +404,7 @@ export function useProjectPersistence({
   }, [isOnline, loadingData, projectId, planTransactionBusy]);
 
   useEffect(() => {
-    if (!projectId || !isOnline || projectSyncQueue.length === 0 || !supportsDirectProjectMutationsRef.current || planTransactionRef.current) {
+    if (readOnly || !projectId || !isOnline || projectSyncQueue.length === 0 || !supportsDirectProjectMutationsRef.current || planTransactionRef.current) {
       return undefined;
     }
 
@@ -430,6 +433,7 @@ export function useProjectPersistence({
 
             if (items.length > 0) {
               for (const item of items) {
+                if (cancelled || !mounted.current) break;
                 result = await syncProjectRegisterUpsert({
                   projectId,
                   registerType: op.payload?.registerType,
@@ -463,6 +467,7 @@ export function useProjectPersistence({
             continue;
           }
 
+          if (cancelled || !mounted.current) break;
           if (result.error) {
             if (isDirectProjectMutationFallbackError(result.error)) {
               supportsDirectProjectMutationsRef.current = false;
@@ -506,14 +511,15 @@ export function useProjectPersistence({
     return () => {
       cancelled = true;
     };
-  }, [isOnline, projectId, projectSyncQueue.length, projectSyncRetryToken, planTransactionBusy, setLastSaved, setOfflinePendingSync, setUsingOfflineSnapshot, todoQueueRef]);
+  }, [isOnline, projectId, projectSyncQueue.length, projectSyncRetryToken, planTransactionBusy, readOnly, setLastSaved, setOfflinePendingSync, setUsingOfflineSnapshot, todoQueueRef]);
 
   const assertPlanGate = useCallback(() => {
     const state = livePlanState.current;
+    if (readOnly) throw Object.assign(new Error('This project is view only.'), { transactionRejected: true });
     if (!mounted.current || !userId || state.userId !== userId || state.projectId !== projectId) throw Object.assign(new Error('The signed-in workspace changed. Reopen this task.'), { transactionRejected: true });
     if (!initialLoadDone.current || state.blocked || planTransactionRef.current) throw Object.assign(new Error('Reconnect and wait for this project and its pending edits to finish saving before continuing.'), { transactionRejected: true });
     return state;
-  }, [projectId, userId]);
+  }, [projectId, readOnly, userId]);
 
   const adoptPlanSnapshot = useCallback((project, source, reference) => {
     const state = normalizeLoadedProjectState(project, now);
@@ -584,15 +590,16 @@ export function useProjectPersistence({
   }, []);
 
   const queueProjectSyncOp = useCallback((op) => {
+    if (readOnly || !mounted.current) return;
     setProjectSyncQueue((prev) => enqueueProjectSyncOp(prev, op));
     setOfflinePendingSync(true);
-  }, [setOfflinePendingSync]);
+  }, [readOnly, setOfflinePendingSync]);
 
   return {
     planTransactionBusy,
     preparePlanPromotion,
     commitPlanPromotion,
-    hasPendingProjectSave: readyProjectId === projectId && (
+    hasPendingProjectSave: !readOnly && readyProjectId === projectId && (
       saving || projectSyncQueue.length > 0 ||
       buildProjectPlanSignature({ projectData, tracker, baseline }) !== lastPersistedPlanSignatureRef.current ||
       buildProjectCollaborativeSignature({ registers, statusReport }) !== lastPersistedCollaborativeSignatureRef.current

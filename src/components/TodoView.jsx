@@ -59,6 +59,9 @@ const TodoView = ({
   currentUserId,
   currentUserName,
   isExternalView,
+  readOnly = false,
+  organizationMemberships,
+  organizationAccessConfirmed = false,
   pendingFocusTodoId,
   onTodoFocusHandled,
   onAddTodo,
@@ -331,7 +334,7 @@ const TodoView = ({
       onProjectConfirmed: (confirmedProject) => {
         sourceMutationRevision.current += 1;
         setAllProjectsData((prev) => prev.map((project) => (
-          project.id === confirmedProject.id ? confirmedProject : project
+          project.id === confirmedProject.id ? { ...project, ...confirmedProject } : project
         )));
       },
     });
@@ -389,17 +392,46 @@ const TodoView = ({
     });
   }, [currentProject, projectOptions]);
 
+  const canEditProject = useCallback((projectId) => {
+    if (readOnly || isExternalView) return false;
+    if (!projectId || projectId === 'other') return true;
+    const project = projectId === currentProject?.id ? currentProject
+      : sourceCurrent ? projectOptions.find(item => item.id === projectId) : null;
+    if (!project) return false;
+    if (!project.organization_id) return true;
+    return Boolean(organizationMemberships?.some(entry => entry.organizationId === project.organization_id
+      && ['owner', 'admin', 'member'].includes(entry.role)));
+  }, [currentProject, isExternalView, organizationMemberships, projectOptions, readOnly, sourceCurrent]);
+  const canEditTodo = useCallback(todo => Boolean(todo && canEditProject(todo.projectId)
+    && canEditProject(todo.planLink?.projectId || todo.meta?.projectPlanLink?.projectId)), [canEditProject]);
+  const accessRef = useRef({ canEditTodo, canEditProject });
+  accessRef.current = { canEditTodo, canEditProject };
+  const isOrganizationTodo = todo => Boolean(todo?.projectId && (todo.projectId === currentProject?.id
+    ? currentProject.organization_id : projectOptions.find(item => item.id === todo.projectId)?.organization_id));
+  const canPlanTodo = todo => canEditTodo(todo) && !(todo.isDerived && isOrganizationTodo(todo));
+  const writableProjects = projectOptions.filter(item => canEditProject(item.id));
+  const canWrite = !isExternalView && !readOnly;
+  const supportsKanban = !currentProject?.organization_id;
+  const accessibleSources = useMemo(() => {
+    const canReadProject = item => !organizationAccessConfirmed || !item.organization_id
+      || organizationMemberships?.some(entry => entry.organizationId === item.organization_id);
+    const options = projectOptions.filter(canReadProject);
+    const projects = allProjectsData.filter(canReadProject);
+    const projectIds = new Set(projects.map(item => item.id));
+    return { options, projects, manualTodos: allProjectManualTodos.filter(todo => !todo.projectId || projectIds.has(todo.projectId)) };
+  }, [allProjectManualTodos, allProjectsData, organizationAccessConfirmed, organizationMemberships, projectOptions]);
   const candidates = useTodoCandidateData({
     sourcesConfirmed: sourceCurrent && sourceLoadState.confirmed,
-    allProjectManualTodos: sourceCurrent ? allProjectManualTodos : [],
-    allProjectsData: sourceCurrent ? allProjectsData : [],
-    currentProject, projectData, projectOptions: sourceCurrent ? projectOptions : [], registers, scope, todos, tracker,
+    allProjectManualTodos: sourceCurrent ? accessibleSources.manualTodos : [],
+    allProjectsData: sourceCurrent ? accessibleSources.projects : [],
+    currentProject, projectData, projectOptions: sourceCurrent ? accessibleSources.options : [], registers, scope, todos, tracker,
   });
   const personalPlanTodos = [...new Map([...candidates.mergedOpenTodos, ...[...creationRecords.current.records.values()].map(record => record.task ? allProjectManualTodos.find(task => task._id === record.task._id) || record.task : null).filter(Boolean)].map(task => [taskViewIdentity(task), task])).values()];
   const personalPlan = useTodoEisenhowerMatrix({
     currentUserId, isExternalView, enabled: !isExternalView || viewMode === 'matrix',
     todos: personalPlanTodos, today, calendarEnabled: viewMode === 'calendar',
     computeGroups: false,
+    canPlanTodo,
   });
   const latestPersonalPlan = useRef(personalPlan);
   latestPersonalPlan.current = personalPlan;
@@ -426,7 +458,7 @@ const TodoView = ({
     ownerFilter,
     pendingCompletedTodos,
     projectFilter,
-    projectOptions,
+    projectOptions: accessibleSources.options,
     recurrenceFilter,
     scope,
     searchQuery,
@@ -462,6 +494,7 @@ const TodoView = ({
     textDrafts,
     handleDeleteTodo,
   } = useTodoMutations({
+    accessRef,
     allTodoItems,
     currentOwner,
     currentUserId,
@@ -507,6 +540,7 @@ const TodoView = ({
     handleCompleteTodo,
     handleDetailStatusChange,
   } = useTodoCompletionWorkflow({
+    accessRef,
     activeSession,
     allProjectsDataRef,
     allTodoItemsRef,
@@ -534,8 +568,8 @@ const TodoView = ({
     textDraftsRef,
   });
 
-  const showCompletionTick = !isExternalView;
-  const showQuickAdd = !isExternalView;
+  const showCompletionTick = canWrite;
+  const showQuickAdd = canWrite;
 
   const {
     addColumn,
@@ -549,7 +583,7 @@ const TodoView = ({
     moveCardToPosition,
     renameColumn,
   } = useTodoKanbanBoard({
-    enabled: viewMode !== 'matrix',
+    enabled: supportsKanban && viewMode !== 'matrix',
     currentProject,
     currentUserId,
     isExternalView,
@@ -558,7 +592,7 @@ const TodoView = ({
     scope,
     visibleOpenTodos,
   });
-  const kanbanAvailable = boardAvailable && kanbanProjectMatches;
+  const kanbanAvailable = supportsKanban && boardAvailable && kanbanProjectMatches;
 
   const visibleOpenTodosWithCardOrder = useMemo(() => (
     visibleOpenTodos.map((todo) => {
@@ -630,13 +664,13 @@ const TodoView = ({
     currentProject,
     currentUserId,
     focusView,
-    isExternalView,
+    isExternalView: !canWrite,
     latestPersonalPlan,
     mergedOpenTodos,
     onAddTodo,
     personalPlan,
     personalPlanTodos,
-    projectOptions,
+    projectOptions: writableProjects,
     quickAddContext,
     quickAddDraftVersions,
     quickAddInputRefs,
@@ -672,7 +706,7 @@ const TodoView = ({
     handleQuickAddSubmit,
     onChangeCreationDraft: changeCreationDraft,
     personalPlan,
-    projectOptions,
+    projectOptions: writableProjects,
     quickAddValues,
     scope,
     showCreatedTask,
@@ -685,7 +719,7 @@ const TodoView = ({
     currentQuickAddStatus,
     handleQuickAddSubmit,
     openCreation,
-    projectOptions,
+    projectOptions: writableProjects,
     quickAddValues,
     setQuickAddInputRef,
     setQuickAddValue,
@@ -704,7 +738,7 @@ const TodoView = ({
   } = useTodoReorder({
     bucketSections,
     handleUpdateTodo,
-    isExternalView,
+    isExternalView: !canWrite,
     moveCardToPosition,
     onUpdateTodo,
     scope,
@@ -742,7 +776,7 @@ const TodoView = ({
     if (viewMode === 'kanban' && nextProjects.length > 0 && (nextProjects.length !== 1 || nextProjects[0] !== currentProject?.id)) setViewMode('list');
   };
 
-  const selectedTodoCanEdit = !isExternalView && !currentDeadlineSaves[selectedTodo?._id] && !selectedTodo?.isDerived && selectedTodo?.status !== 'Done';
+  const selectedTodoCanEdit = canEditTodo(selectedTodo) && !currentDeadlineSaves[selectedTodo?._id] && !selectedTodo?.isDerived && selectedTodo?.status !== 'Done';
   const checklistSourceTodos = useMemo(() => {
     const todoMap = new Map();
     visibleOpenTodos.forEach((todo) => {
@@ -772,17 +806,15 @@ const TodoView = ({
     toggleChecklistItem,
   } = useTaskCardChecklists({
     currentUserId,
-    isExternalView,
-    todos: checklistSourceTodos,
+    isExternalView: !canWrite,
+    todos: checklistSourceTodos.filter(todo => !isOrganizationTodo(todo)),
   });
   const selectedTodoChecklists = selectedTodo ? getChecklistsForTodo(selectedTodo) : [];
-  const selectedTodoCanEditChecklist = !isExternalView && selectedTodo?.status !== 'Done';
-  const selectedPlanningControls = !isExternalView && selectedTodo && selectedTodo.status !== 'Done' ? <>
-    {selectedTodo.status !== 'Done' ? <TaskPlanningControls presentation="editor" key={taskViewIdentity(selectedTodo)} todo={selectedTodo} matrix={personalPlan} today={today} deadlinePending={Boolean(currentDeadlineSaves[selectedTodo._id])} draft={currentDrafts[taskViewIdentity(selectedTodo)]} onDraftChange={(field, value, expected) => updatePlanningDraft(selectedTodo, field, value, expected)} onUpdateTodo={handleUpdateTodo} onOpenSourceTodo={onOpenSourceTodo} onNotice={setPlanNotice} /> : null}
-
-  </> : null;
-  const selectedSourcePlanControls = !isExternalView && selectedTodo && (onMoveToPlan || selectedTodo.planLink || selectedTodo.meta?.projectPlanLink) ? <TaskPlanSourceControls key={`promotion:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={projectOptions} onMove={onMoveToPlan} onOpen={onOpenPlan} onReturn={onReturnFromPlan} /> : null;
-  const selectedProjectAssignment = selectedTodo ? <TaskProjectAssignment key={`assignment:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={projectOptions} canEdit={selectedTodoCanEdit} onUpdateTodo={handleUpdateTodo} /> : null;
+  const checklistSupported = !isOrganizationTodo(selectedTodo);
+  const selectedTodoCanEditChecklist = checklistSupported && canEditTodo(selectedTodo) && selectedTodo?.status !== 'Done';
+  const selectedPlanningControls = selectedTodo && canPlanTodo(selectedTodo) && selectedTodo.status !== 'Done' ? <TaskPlanningControls presentation="editor" key={taskViewIdentity(selectedTodo)} todo={selectedTodo} matrix={personalPlan} today={today} deadlinePending={Boolean(currentDeadlineSaves[selectedTodo._id])} draft={currentDrafts[taskViewIdentity(selectedTodo)]} onDraftChange={(field, value, expected) => updatePlanningDraft(selectedTodo, field, value, expected)} onUpdateTodo={handleUpdateTodo} onOpenSourceTodo={onOpenSourceTodo} onNotice={setPlanNotice} /> : null;
+  const selectedSourcePlanControls = !isExternalView && selectedTodo && (onMoveToPlan || selectedTodo.planLink || selectedTodo.meta?.projectPlanLink) ? <TaskPlanSourceControls key={`promotion:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={writableProjects} onMove={canEditTodo(selectedTodo) ? onMoveToPlan : undefined} onOpen={onOpenPlan} onReturn={canEditTodo(selectedTodo) ? onReturnFromPlan : undefined} /> : null;
+  const selectedProjectAssignment = selectedTodo ? <TaskProjectAssignment key={`assignment:${taskViewIdentity(selectedTodo)}`} todo={selectedTodo} projects={writableProjects} canEdit={selectedTodoCanEdit} onUpdateTodo={handleUpdateTodo} /> : null;
   const retryAllProjects = () => {
     setSourceReloadNonce((value) => value + 1);
     void personalPlan.reload();
@@ -807,7 +839,7 @@ const TodoView = ({
           ownerOptions={ownerOptions}
           onFocusViewChange={handleFocusViewChange}
           onQuickCapture={isExternalView ? undefined : onQuickCapture}
-          onAddMatrixTask={!isExternalView && onAddTodo ? () => openCreation(viewMode === 'calendar' ? `calendar:${calendarDay}` : 'matrix') : undefined}
+          onAddMatrixTask={canWrite && onAddTodo ? () => openCreation(viewMode === 'calendar' ? `calendar:${calendarDay}` : 'matrix') : undefined}
           quickCaptureStatus={isExternalView ? undefined : quickCaptureStatus}
           onScopeChange={handleScopeChange}
           onRefreshTasks={scope === 'all' ? retryAllProjects : undefined}
@@ -851,16 +883,17 @@ const TodoView = ({
         />
         {!isExternalView ? <div hidden={viewMode !== 'calendar'}><TodoCalendarView key={currentUserId} owner={currentUserId} enabled={viewMode === 'calendar'} today={today} selectedDay={calendarDay} onSelectDay={day => setCalendarSelection({ owner: currentUserId, day })}
           entries={calendarEntries(calendarOpenTodos, personalPlan.preferences)} allEntries={calendarEntries(mergedOpenTodos, personalPlan.preferences)}
-          plan={personalPlan} isMobile={isMobile} onOpenTodo={setSelectedTodo}
+          plan={personalPlan} isMobile={isMobile} onOpenTodo={setSelectedTodo} canPlanTodo={canPlanTodo} canEditTodo={canEditTodo}
           isLocked={todo => !sourceCurrent || scope === 'all' && !sourceLoadState.confirmed || Boolean(currentDeadlineSaves[todo._id] || deadlineOperations.current.ids.has(todo._id) || pendingCompletedTodos[taskViewIdentity(todo)])}
           onPlanSlot={(todo, slot, expected) => {
             if (currentOwner.current !== currentUserId || !sourceCurrent || scope === 'all' && !sourceLoadState.confirmed || deadlineOperations.current.ids.has(todo._id) || pendingCompletedTodos[taskViewIdentity(todo)] || !mergedOpenTodos.some(item => taskViewIdentity(item) === taskViewIdentity(todo))) return Promise.resolve(false);
             return personalPlan.planSlot(todo, slot, expected);
           }} handleCompleteTodo={handleCompleteTodo} transientTodos={Object.values(pendingCompletedTodos)} /></div> : null}
         {((scope === 'all' && !sourceLoadState.confirmed) || (!isExternalView && !personalPlan.ready)) && !visibleOpenTodos.length ? null : viewMode === 'matrix' ? (
-          <TodoEisenhowerMatrix matrix={matrix} currentUserId={currentUserId} today={today} isMobile={isMobile} isExternalView={isExternalView} onOpenTodo={setSelectedTodo} onOpenSourceTodo={onOpenSourceTodo} onUpdateTodo={handleUpdateTodo} onNotice={setPlanNotice} planningDrafts={currentDrafts} onPlanningDraftChange={updatePlanningDraft} deadlineSaves={currentDeadlineSaves} handleCompleteTodo={handleCompleteTodo} getChecklistSummary={getChecklistSummaryForTodo} transientTodos={filteredTransientTodos} renderCreation={!isExternalView && onAddTodo ? quadrantCreation : undefined}/>
+          <TodoEisenhowerMatrix readOnly={readOnly} canEditTodo={canEditTodo} canPlanTodo={canPlanTodo} matrix={matrix} currentUserId={currentUserId} today={today} isMobile={isMobile} isExternalView={isExternalView} onOpenTodo={setSelectedTodo} onOpenSourceTodo={onOpenSourceTodo} onUpdateTodo={handleUpdateTodo} onNotice={setPlanNotice} planningDrafts={currentDrafts} onPlanningDraftChange={updatePlanningDraft} deadlineSaves={currentDeadlineSaves} handleCompleteTodo={handleCompleteTodo} getChecklistSummary={getChecklistSummaryForTodo} transientTodos={filteredTransientTodos} renderCreation={canWrite && onAddTodo ? quadrantCreation : undefined}/>
         ) : viewMode === 'calendar' && !isExternalView ? null : viewMode === 'timeline' ? (
           <TodoBoardView
+            canEditTodo={canEditTodo}
             bucketSections={bucketSections}
             canReorderTodo={canDragReorderTodo}
             canMoveTodo={canMoveTodoByOffset}
@@ -902,6 +935,7 @@ const TodoView = ({
             isExternalView={isExternalView}
             kanbanAvailable={kanbanAvailable}
             kanbanMessage={kanbanMessage}
+            unavailableMessage={supportsKanban ? undefined : "Kanban is available in Personal projects."}
             moveCardToColumn={moveCardToColumn}
             onDeleteTodo={handleDeleteTodo}
             onOpenTodo={setSelectedTodo}
@@ -915,6 +949,7 @@ const TodoView = ({
           <div className="space-y-3 px-3 py-3 sm:px-4">
             {bucketSections.map((bucket) => (
               <TodoBucketSection
+                canEditTodo={canEditTodo}
                 key={bucket.key}
                 bucket={bucket}
                 canReorderTodo={canDragReorderTodo}
@@ -954,7 +989,7 @@ const TodoView = ({
         )}
       </div>
 
-      {creationOpen && !isExternalView ? <TaskCreationDialog key={`${currentUserId}:${creationKey}`} title={quickAddValues[creationKey] || ''} setTitle={value => setQuickAddValue(creationKey, value)} draft={creationDraft(creationKey)} onChange={patch => changeCreationDraft(creationKey, patch)} today={today} projects={projectOptions} onSubmit={() => handleQuickAddSubmit(creationKey)} onReviewRetry={() => handleQuickAddSubmit(creationKey, true)} currentPersonalDay={personalPlan.preferences[matrixReference(currentQuickAddStatus[creationKey]?.task)?.task_key]?.planned_day} requestedPersonalDay={creationRecords.current.records.get(creationKey)?.draft.workDay} onClose={() => setCreationOpen(false)} status={currentQuickAddStatus[creationKey]} onShowTask={showCreatedTask} /> : null}
+      {creationOpen && canWrite ? <TaskCreationDialog key={`${currentUserId}:${creationKey}`} title={quickAddValues[creationKey] || ''} setTitle={value => setQuickAddValue(creationKey, value)} draft={creationDraft(creationKey)} onChange={patch => changeCreationDraft(creationKey, patch)} today={today} projects={writableProjects} onSubmit={() => handleQuickAddSubmit(creationKey)} onReviewRetry={() => handleQuickAddSubmit(creationKey, true)} currentPersonalDay={personalPlan.preferences[matrixReference(currentQuickAddStatus[creationKey]?.task)?.task_key]?.planned_day} requestedPersonalDay={creationRecords.current.records.get(creationKey)?.draft.workDay} onClose={() => setCreationOpen(false)} status={currentQuickAddStatus[creationKey]} onShowTask={showCreatedTask} /> : null}
       {sourceCurrent && selectedTodo ? (
         <TodoDetailDialog
           key={`${currentUserId}:${taskViewIdentity(selectedTodo)}`}
@@ -981,11 +1016,11 @@ const TodoView = ({
           statusClass={statusClass}
           checklists={selectedTodoChecklists}
           checklistCanEdit={selectedTodoCanEditChecklist}
-          checklistsAvailable={checklistsAvailable}
+          checklistsAvailable={checklistSupported && checklistsAvailable}
           checklistsLoading={checklistsLoading}
-          checklistMessage={checklistMessage}
+          checklistMessage={checklistSupported ? checklistMessage : "Checklists are available in Personal projects."}
           checklistsSaving={checklistsSaving}
-          onRetryChecklists={retryChecklists}
+          onRetryChecklists={checklistSupported ? retryChecklists : undefined}
           onAddChecklist={() => addChecklist(selectedTodo)}
           onAddChecklistItems={addChecklistItems}
           onDeleteChecklist={deleteChecklist}
