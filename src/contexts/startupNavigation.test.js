@@ -52,10 +52,10 @@ function hookRuntime() {
     changed: () => changed, close() { slots.forEach(slot => slot?.cleanup?.()); } };
 }
 
-async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = false, focusRefresh = false } = {}) {
+async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = false, focusRefresh = false, savedProject = null } = {}) {
   const planHooks = hookRuntime(), appHooks = hookRuntime();
   let auth = { user: null, loading: true }, plan;
-  const requests = [], navigations = [];
+  const requests = [], navigations = [], clearedProjects = [];
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = Object.assign(new EventTarget(), {
     location: { pathname: path, search: '' }, setInterval: () => 1, clearInterval() {},
@@ -86,8 +86,8 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
   });
   const appSource = await readFile(new URL('../App.jsx', import.meta.url), 'utf8');
   const routing = appSource.slice(appSource.indexOf('function App() {'), appSource.indexOf('  const publicRoute = getPublicRoute(currentPath);'));
-  const renderApp = vm.runInNewContext(`${routing}\nreturn { currentPath, planLoading };\n}\nApp`, {
-    ...appHooks.hooks, ...financeAccess, window,
+  const renderApp = vm.runInNewContext(`${routing}\nreturn { currentPath, planLoading, currentProject, organizationAccessLost, workspaceAccessNotice };\n}\nApp`, {
+    ...appHooks.hooks, ...financeAccess, ...planAccess, window,
     useAuth: () => auth, usePlan: () => plan, useCheckoutStatus: () => null, useOnlineStatus: () => true,
     useTodoSourceNavigation: () => ({ request: null, error: '', openSource() {}, clear() {} }),
     loadAccentTheme: () => 'orchid', applyAccentTheme() {}, saveAccentTheme() {},
@@ -96,7 +96,8 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     hasPendingServiceWorker: () => false, getFeatureByRoute: () => null, canAccessItilQuiz: () => false,
     normalizeAppPath: appRouteManifest.normalizeAppPath,
     isKnownAppRoute: appRouteManifest.isKnownAppRoute,
-    saveLastAppPath() {}, clearLastProject() {}, loadLastProject: () => null,
+    saveLastAppPath() {}, clearLastProject(id) { clearedProjects.push(id); savedProject = null; }, loadLastProject: () => savedProject,
+    supabase: { from: () => ({ select: () => ({ eq: (_field, id) => ({ maybeSingle: () => enqueue(`restore:${id}`) }) }) }) },
     isHouseholdToolPath: value => ['/shopping', '/meals', '/baby', '/habits', '/weight'].includes(value),
   });
   const render = () => {
@@ -112,7 +113,7 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     throw new Error('Rendering did not settle');
   };
   t.after(() => { appHooks.close(); planHooks.close(); });
-  return { render, settle, navigations, requests, window, document, get plan() { return plan; }, signIn(id = 'owner') { auth = { user: { id }, loading: false }; },
+  return { render, settle, navigations, requests, window, document, clearedProjects, get plan() { return plan; }, signIn(id = 'owner') { auth = { user: { id }, loading: false }; },
     refreshIdentity() { auth = { ...auth, user: { ...auth.user } }; },
     signedOut() { auth = { user: null, loading: false }; },
     async resolveAccess(granted, profile = {}) {
@@ -135,6 +136,58 @@ for (const [label, options] of [['direct Shopping launch', {}], ['Home Screen re
     assert.deepEqual(f.navigations, []);
   });
 }
+
+test('online project resume waits for confirmed access and clears an inaccessible project', async t => {
+  const f = await fixture(t, { path: '/', savedProject: { id: 'removed' } });
+  f.signIn();
+  assert.equal(f.settle().currentProject, null);
+  const restore = f.requests.find(request => request.kind === 'restore:removed');
+  assert.ok(restore);
+  restore.resolve({ data: null, error: null });
+  await tick();
+  assert.equal(f.settle().currentProject, null);
+  assert.deepEqual(f.clearedProjects, ['owner']);
+});
+
+test('reconnect rechecks an open organisation even with focus refresh throttled', async t => {
+  const project = { id: 'first-project', organization_id: 'team' };
+  const membership = { organization_id: 'team', role: 'viewer', organizations: { id: 'team', plan: 'starter' } };
+  const f = await fixture(t, { path: '/', savedProject: project });
+  f.signIn();
+  f.settle();
+  for (const request of f.requests.splice(0)) {
+    request.resolve({ data: request.kind === 'organization_members' ? [membership] : project, error: null });
+  }
+  await tick();
+  f.settle();
+  for (const request of f.requests.splice(0)) request.resolve({ data: project, error: null });
+  await tick();
+  assert.equal(f.settle().currentProject?.id, project.id);
+  f.window.dispatchEvent(new Event('online'));
+  const transient = f.requests.splice(0).find(request => request.kind === 'organization_members');
+  assert.ok(transient);
+  transient.resolve({ error: { code: '503' } });
+  await tick();
+  assert.equal(f.settle().currentProject?.id, project.id);
+  f.window.dispatchEvent(new Event('online'));
+  const revoked = f.requests.splice(0).find(request => request.kind === 'organization_members');
+  assert.ok(revoked);
+  revoked.resolve({ data: [], error: null });
+  await tick();
+  assert.equal(f.settle().currentProject, null);
+  assert.match(f.settle().workspaceAccessNotice, /access.*has ended/);
+
+  f.window.dispatchEvent(new Event('online'));
+  const afterRemoval = f.requests.splice(0).find(request => request.kind === 'organization_members');
+  assert.ok(afterRemoval);
+  afterRemoval.resolve({ error: { code: '503' } });
+  await tick();
+  f.settle();
+  assert.equal(f.plan.organizationMembershipsUnavailable, true);
+  assert.equal(f.plan.organizationSchemaAvailable, true, 'refresh errors retain the confirmed membership snapshot');
+  assert.equal(f.plan.organizationMemberships.length, 0);
+  assert.equal(f.settle().currentProject, null);
+});
 
 test('a signed-out visitor keeps the requested tool for sign-in', async t => {
   const f = await fixture(t);

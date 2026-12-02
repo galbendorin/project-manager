@@ -21,7 +21,7 @@ const now = () => new Date().toISOString();
  * Custom hook for managing project data (tasks, registers, tracker, status report, and todos)
  * With Supabase persistence, baseline support, and timestamps
  */
-export const useProjectData = (projectId, userId = null) => {
+export const useProjectData = (projectId, userId = null, { readOnly = false } = {}) => {
   const [projectData, setProjectData] = useState([]);
   const [registers, setRegisters] = useState(() => createEmptyRegisters());
   const [tracker, setTracker] = useState([]);
@@ -77,6 +77,7 @@ export const useProjectData = (projectId, userId = null) => {
     retryRecurringFollowUp,
     todos,
   } = useProjectTodos({
+    readOnly,
     isOnline,
     now,
     projectId,
@@ -101,6 +102,7 @@ export const useProjectData = (projectId, userId = null) => {
     preparePlanPromotion,
     commitPlanPromotion,
   } = useProjectPersistence({
+    readOnly,
     baseline,
     isOnline,
     loadTodos,
@@ -127,7 +129,7 @@ export const useProjectData = (projectId, userId = null) => {
   });
 
   useEffect(() => {
-    if (!projectId || readyProjectId !== projectId || planTransactionBusy) return;
+    if (readOnly || !projectId || readyProjectId !== projectId || planTransactionBusy) return;
 
     const ts = now();
     const reconciliation = reconcileActionDeadlineRisks(registers, {
@@ -171,7 +173,7 @@ export const useProjectData = (projectId, userId = null) => {
         }));
       }
     });
-  }, [projectData, projectId, queueProjectSyncOp, readyProjectId, registers, riskAutomationDate, planTransactionBusy]);
+  }, [projectData, projectId, queueProjectSyncOp, readyProjectId, registers, riskAutomationDate, planTransactionBusy, readOnly]);
 
   const {
     addRegisterItem,
@@ -221,6 +223,7 @@ export const useProjectData = (projectId, userId = null) => {
   });
 
   const completeTodoFromView = useCallback(async (todo) => {
+    if (readOnly) return { ok: false, error: 'This project is view only.' };
     const completion = getTodoCompletionDescriptor(todo, getCurrentDate(), now());
     if (!completion) {
       return {
@@ -282,7 +285,7 @@ export const useProjectData = (projectId, userId = null) => {
     }
 
     return { ok: true };
-  }, [projectId, queueProjectSyncOp, updateTask, updateTodo]);
+  }, [projectId, queueProjectSyncOp, readOnly, updateTask, updateTodo]);
 
   // ==================== TEMPLATE ====================
 

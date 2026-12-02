@@ -292,6 +292,7 @@ export const shouldClearUserOfflineKey = (key, userId) => {
 
   const encodedUserId = encodeURIComponent(normalizedUserId);
   return normalizedKey.startsWith(`${PROJECT_SNAPSHOT_PREFIX}:${normalizedUserId}:`)
+    || normalizedKey === `pmworkspace:last-project:v1:${encodedUserId}`
     || normalizedKey === `${SHOPPING_OFFLINE_PREFIX}:${normalizedUserId}`
     || normalizedKey === `${TIMESHEET_OFFLINE_PREFIX}:${normalizedUserId}`
     || normalizedKey.startsWith(`${ITIL_QUIZ_PREFIX}:${normalizedUserId}:`)

@@ -84,7 +84,7 @@ const badgeTone = (value, type) => {
   return 'bg-slate-100 text-slate-600 border-slate-200';
 };
 
-const RegisterDetailSheet = ({ item, schema, allowRowColor, onClose, onDeleteItem, onUpdateItem, onMoveToPlan, onOpenPlan, onReturnFromPlan }) => {
+const RegisterDetailSheet = ({ item, schema, allowRowColor, viewOnly, onClose, onDeleteItem, onUpdateItem, onMoveToPlan, onOpenPlan, onReturnFromPlan }) => {
   const [editingColumn, setEditingColumn] = useState(null);
   const [draftValue, setDraftValue] = useState('');
   const [showEmptyFields, setShowEmptyFields] = useState(false);
@@ -139,7 +139,7 @@ const RegisterDetailSheet = ({ item, schema, allowRowColor, onClose, onDeleteIte
     const isLevelField = column === 'Level';
     const options = isStatusField ? STATUS_OPTIONS : isLevelField ? LEVEL_OPTIONS : null;
     const empty = !hasValue(value);
-    const readOnly = Boolean(item.deadlineManaged && AUTO_DEADLINE_COLUMNS.has(column)) || Boolean(item.projectPlanLink && ['Description', 'Target', 'Status', 'Completed'].includes(column));
+    const readOnly = viewOnly || Boolean(item.deadlineManaged && AUTO_DEADLINE_COLUMNS.has(column)) || Boolean(item.projectPlanLink && ['Description', 'Target', 'Status', 'Completed'].includes(column));
 
     return (
       <div key={column} className="border-b border-slate-100 px-4 py-3 last:border-b-0">
@@ -149,8 +149,8 @@ const RegisterDetailSheet = ({ item, schema, allowRowColor, onClose, onDeleteIte
 
         {readOnly ? (
           <div
-            className="w-full rounded-2xl border border-amber-200 bg-amber-50 px-3 py-3 text-left text-sm text-amber-900"
-            title="Kept in sync with the linked Action Log deadline"
+            className={viewOnly ? "text-sm text-slate-700" : "w-full rounded-2xl border border-amber-200 bg-amber-50 px-3 py-3 text-left text-sm text-amber-900"}
+            title={viewOnly ? undefined : "Kept in sync with the linked Action Log deadline"}
           >
             {empty ? 'Linked from Action Log' : String(value)}
           </div>
@@ -232,7 +232,7 @@ const RegisterDetailSheet = ({ item, schema, allowRowColor, onClose, onDeleteIte
             <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-700">
               Auto-linked
             </span>
-          ) : (
+          ) : !viewOnly && (
             <button
               onClick={() => {
                 if (window.confirm('Delete this item?')) {
@@ -249,7 +249,7 @@ const RegisterDetailSheet = ({ item, schema, allowRowColor, onClose, onDeleteIte
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(4rem+env(safe-area-inset-bottom))]">
           {onMoveToPlan && !item.projectPlanLink && item.sourceTaskId == null ? <button type="button" disabled={/^(done|completed|closed|cancelled)$/i.test(item.status || '') || Boolean(item.completed)} onClick={() => { onMoveToPlan(item); onClose(); }} className="m-4 min-h-11 rounded-xl border px-3 text-sm font-semibold text-indigo-600 disabled:opacity-40">Move to Project Plan</button> : null}
-          {item.projectPlanLink ? <div className="m-4 flex flex-wrap gap-2"><button type="button" onClick={() => { onOpenPlan?.(item); onClose(); }} className="min-h-11 rounded-xl border px-3 text-sm">Open in Project Plan</button><button type="button" onClick={() => { onReturnFromPlan?.(item); onClose(); }} className="min-h-11 rounded-xl border px-3 text-sm">Return to source</button></div> : null}
+          {item.projectPlanLink ? <div className="m-4 flex flex-wrap gap-2"><button type="button" onClick={() => { onOpenPlan?.(item); onClose(); }} className="min-h-11 rounded-xl border px-3 text-sm">Open in Project Plan</button>{onReturnFromPlan && <button type="button" onClick={() => { onReturnFromPlan?.(item); onClose(); }} className="min-h-11 rounded-xl border px-3 text-sm">Return to source</button>}</div> : null}
           <div className="space-y-4 px-4 py-4">
             {item.deadlineManaged && (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800">
@@ -292,7 +292,7 @@ const RegisterDetailSheet = ({ item, schema, allowRowColor, onClose, onDeleteIte
               )}
             </div>
 
-            {allowRowColor && (
+            {allowRowColor && !viewOnly && (
               <div className="overflow-hidden rounded-[24px] border border-slate-200 bg-white px-4 py-4">
                 <div className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
                   Row color
@@ -420,6 +420,7 @@ const MobileRegisterCard = ({ item, schema, allowRowColor, onOpen }) => {
 };
 
 const MobileRegisterList = ({
+  readOnly = false,
   schema,
   items,
   isExternalView,
@@ -570,6 +571,7 @@ const MobileRegisterList = ({
 
       {selectedItem && (
         <RegisterDetailSheet
+          viewOnly={readOnly}
           item={selectedItem}
           schema={schema}
           allowRowColor={allowRowColor}

@@ -38,7 +38,7 @@ function CalendarEditor({ todo, draft, onChange, onClose, onSave, onRemove, onOp
   </div>;
 }
 
-export default function TodoCalendarView({ owner, enabled = true, today, selectedDay, onSelectDay, entries, allEntries, plan, isMobile, onOpenTodo, onPlanSlot, isLocked, handleCompleteTodo, transientTodos = [] }) {
+export default function TodoCalendarView({ owner, enabled = true, today, selectedDay, onSelectDay, entries, allEntries, plan, isMobile, onOpenTodo, onPlanSlot, isLocked, handleCompleteTodo, canEditTodo = () => true, canPlanTodo = canEditTodo, transientTodos = [] }) {
   const [range, setRange] = useState('week');
   const [editorKey, setEditorKey] = useState(null);
   const [drafts, setDrafts] = useState({});
@@ -58,10 +58,10 @@ export default function TodoCalendarView({ owner, enabled = true, today, selecte
   const editorEntry = entries.find(entry => taskViewIdentity(entry.todo) === editorKey);
   const prefFor = entry => plan.preferences[entry.reference?.task_key];
   const covered = entry => !entry.reference || (plan.isKeyCovered ? plan.isKeyCovered(entry.reference.task_key) : true);
-  const blocked = entry => !entry.reference || !plan.ready || !covered(entry) || !plan.calendarReady || plan.loading || plan.offline || isLocked(entry.todo) || Boolean(plan.pending[entry.reference.task_key]);
+  const blocked = entry => !canPlanTodo(entry.todo) || !entry.reference || !plan.ready || !covered(entry) || !plan.calendarReady || plan.loading || plan.offline || isLocked(entry.todo) || Boolean(plan.pending[entry.reference.task_key]);
   const makeDraft = entry => ({ day: entry.day, start: calendarTime(entry.start ?? 600), duration: entry.duration ?? 30, expected: preferenceSnapshot(prefFor(entry)), error: '', pending: false });
   const updateDraft = (key, patch) => setDrafts(previous => ({ ...previous, [key]: { ...previous[key], ...patch } }));
-  const open = entry => { const key = taskViewIdentity(entry.todo); setDrafts(previous => previous[key] ? previous : { ...previous, [key]: makeDraft(entry) }); setEditorKey(key); };
+  const open = entry => { if (!canPlanTodo(entry.todo)) { onOpenTodo(entry.todo); return; } const key = taskViewIdentity(entry.todo); setDrafts(previous => previous[key] ? previous : { ...previous, [key]: makeDraft(entry) }); setEditorKey(key); };
   const save = async (entry, draft, remove = false) => {
     const key = taskViewIdentity(entry.todo), current = latest.current;
     if (busy.current.has(key) || blocked(entry) || remove && entry.start === null || current.owner !== owner || current.isLocked(entry.todo) || !current.entries.some(item => taskViewIdentity(item.todo) === key)) return;
@@ -154,7 +154,7 @@ export default function TodoCalendarView({ owner, enabled = true, today, selecte
             return <div key={identity} className={`task-calendar-block ${clash ? 'has-clash' : ''}`} style={{ top: `${(entry.start - 360) / 1020 * 100}%`, height: `${(resizePreview?.key === identity ? resizePreview.duration : entry.duration) / 1020 * 100}%`, left: `calc(${entry.lane / entry.lanes * 100}% + 2px)`, width: `calc(${100 / entry.lanes}% - 4px)` }}>
               <button type="button" draggable={!isMobile && !blocked(entry)} onDragStart={event => startDrag(event, entry)} onDragEnd={() => { dragged.current = null; setDropDay(''); }} onClick={() => open(entry)} aria-label={`${entry.todo.title}, ${calendarDayLabel(entry.day)}, ${calendarTime(entry.start)}–${calendarTime(entry.start + entry.duration)}${clash ? `, ${clash}` : ''}${passed ? ', Time passed · Not completed' : ''}`} title={`${entry.todo.title} · ${entry.todo.projectName || 'Other'} · ${deadlineDescription(entry.todo, today)}${clash ? ` · ${clash}` : ''}${passed ? ' · Time passed · Not completed' : ''}`}><span>{clash ? '⚠ ' : ''}{entry.todo.title || 'Untitled'}</span>{entry.duration >= 60 ? <small>{calendarTime(entry.start)}–{calendarTime(entry.start + entry.duration)}</small> : null}{passed && entry.duration >= 90 ? <small>Time passed · Not completed</small> : null}</button>
               {dragHandle(entry)}
-              <button type="button" className="task-calendar-resize" aria-label={`Resize ${entry.todo.title}`} disabled={blocked(entry)} onPointerDown={event => startResize(event, entry)} onPointerMove={moveResize} onPointerUp={finishResize} onPointerCancel={() => { resizing.current = null; setResizePreview(null); }} onClick={() => { if (resizeClick.current) { resizeClick.current = false; return; } open(entry); }} title="Drag to resize, or select to edit duration">━</button>
+              {canPlanTodo(entry.todo) && <button type="button" className="task-calendar-resize" aria-label={`Resize ${entry.todo.title}`} disabled={blocked(entry)} onPointerDown={event => startResize(event, entry)} onPointerMove={moveResize} onPointerUp={finishResize} onPointerCancel={() => { resizing.current = null; setResizePreview(null); }} onClick={() => { if (resizeClick.current) { resizeClick.current = false; return; } open(entry); }} title="Drag to resize, or select to edit duration">━</button>}
             </div>;
           })}
         </div>)}
@@ -162,11 +162,11 @@ export default function TodoCalendarView({ owner, enabled = true, today, selecte
       <aside className="task-calendar-pool" aria-label="Selected day task pool"><h3>{calendarDayLabel(selectedDay)}</h3><p>{pool.length} task{pool.length === 1 ? '' : 's'} · Times stay visible here</p>
         {pool.map(entry => { const clash = clashText(entry), passed = calendarTimePassed(entry, now); return <div className="task-calendar-pool-row" key={taskViewIdentity(entry.todo)}>
           {dragHandle(entry)}
-          <button type="button" className="task-calendar-pool-task" draggable={!isMobile && !blocked(entry)} onDragStart={event => startDrag(event, entry)} onDragEnd={() => { dragged.current = null; setDropDay(''); }} onClick={() => open(entry)}><strong>{entry.todo.title || 'Untitled'}</strong><span>{entry.todo.projectName || 'Other'}</span><span className={entry.start === null ? '' : 'task-calendar-reserved'}>{entry.start === null ? 'Choose a time' : `${calendarTime(entry.start)}–${calendarTime(entry.start + entry.duration)}`}</span><span className={entry.todo.dueDate && entry.todo.dueDate < today ? 'task-overdue' : ''}>{deadlineDescription(entry.todo, today)}</span>{clash ? <span className="task-calendar-clash">⚠ {clash}</span> : null}{passed ? <span>Time passed · Not completed</span> : null}</button>
-          <button type="button" className="task-calendar-complete" aria-label={`Complete ${entry.todo.title}`} disabled={blocked(entry)} onClick={() => handleCompleteTodo(entry.todo, `calendar:${entry.day}`, 0)}>✓</button>
+          <button type="button" className="task-calendar-pool-task" draggable={!isMobile && !blocked(entry)} onDragStart={event => startDrag(event, entry)} onDragEnd={() => { dragged.current = null; setDropDay(''); }} onClick={() => open(entry)}><strong>{entry.todo.title || 'Untitled'}</strong><span>{entry.todo.projectName || 'Other'}</span><span className={entry.start === null ? '' : 'task-calendar-reserved'}>{entry.start === null ? (canPlanTodo(entry.todo) ? 'Choose a time' : 'No time reserved') : `${calendarTime(entry.start)}–${calendarTime(entry.start + entry.duration)}`}</span><span className={entry.todo.dueDate && entry.todo.dueDate < today ? 'task-overdue' : ''}>{deadlineDescription(entry.todo, today)}</span>{clash ? <span className="task-calendar-clash">⚠ {clash}</span> : null}{passed ? <span>Time passed · Not completed</span> : null}</button>
+          {canEditTodo(entry.todo) && <button type="button" className="task-calendar-complete" aria-label={`Complete ${entry.todo.title}`} disabled={blocked(entry)} onClick={() => handleCompleteTodo(entry.todo, `calendar:${entry.day}`, 0)}>✓</button>}
         </div>; })}
         {!pool.length ? <p>No tasks planned or due on this day.</p> : null}
-        {transientTodos.filter(entry => entry.bucketKey === `calendar:${selectedDay}`).map(entry => <button key={taskViewIdentity(entry.todo)} type="button" onClick={() => handleCompleteTodo(entry.todo, entry.bucketKey, 0)}>Undo completion for {entry.todo.title}</button>)}
+        {transientTodos.filter(entry => canEditTodo(entry.todo) && entry.bucketKey === `calendar:${selectedDay}`).map(entry => <button key={taskViewIdentity(entry.todo)} type="button" onClick={() => handleCompleteTodo(entry.todo, entry.bucketKey, 0)}>Undo completion for {entry.todo.title}</button>)}
       </aside>
     </div>
     <p className="task-calendar-notice" role="status" aria-live="polite">{notice}</p>

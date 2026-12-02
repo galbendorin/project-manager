@@ -23,6 +23,9 @@ export default function TodoEisenhowerMatrix({
   getChecklistSummary,
   transientTodos = [],
   renderCreation,
+  readOnly = false,
+  canEditTodo = () => true,
+  canPlanTodo = canEditTodo,
 }) {
   const [openRows, setOpenRows] = useState(new Set());
   const dragged = useRef(null);
@@ -40,6 +43,7 @@ export default function TodoEisenhowerMatrix({
     window.addEventListener('keydown', cancel); return () => window.removeEventListener('keydown', cancel);
   }, []);
   const moveTask = async (todo, quadrant) => {
+    if (!canPlanTodo(todo)) return;
     const latest = matrix.groups.flatMap((group) => group.cards).find((card) => taskViewIdentity(card.todo) === taskViewIdentity(todo));
     if (!latest?.reference || latest.quadrant === quadrant || latest.completing || matrix.offline || isExternalView || matrix.pending[latest.reference.task_key]) return;
     if (await matrix.move(todo, quadrant))
@@ -88,10 +92,10 @@ export default function TodoEisenhowerMatrix({
   return (
     <div className="space-y-4 p-3 sm:p-4">
       <div className="task-matrix-intro text-sm text-slate-500"><details className="task-matrix-help"><summary>How the matrix works</summary><div>
-        {isExternalView
+        {readOnly ? "View tasks and priorities across your projects." : isExternalView
           ? "Read-only task overview. Personal priorities are private."
           : "Tasks start in Q2 · Make progress. Choose Q1 · Do now for your main priorities. Deadlines do not move tasks between quadrants."}
-        {!isExternalView ? <span className="ml-1">Drag a card or its ⠿ handle to another quadrant, or use Move to.</span> : null}
+        {!isExternalView && !readOnly ? <span className="ml-1">Drag a card or its ⠿ handle to another quadrant, or use Move to.</span> : null}
         </div></details><button type="button" onClick={layout.reset} className="task-matrix-reset">Reset sizes</button>
       </div>
       {matrix.offline ? (
@@ -184,7 +188,7 @@ export default function TodoEisenhowerMatrix({
                   const covered = !reference || (matrix.isKeyCovered ? matrix.isKeyCovered(reference.task_key) : true);
                   const saving = Boolean(matrix.pending[reference?.task_key]);
                   const canMove =
-                    !isExternalView &&
+                    !isExternalView && canPlanTodo(todo) &&
                     !matrix.offline &&
                     !completing &&
                     covered &&
@@ -205,7 +209,7 @@ export default function TodoEisenhowerMatrix({
                     >
                       <div className="task-matrix-row">
                         {canMove ? <button type="button" draggable={false} style={{ touchAction: 'none' }} onPointerDown={event => startPointerDrag(event,todo)} onPointerMove={updatePointerDrag} onPointerUp={finishPointerDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} aria-label={`Drag ${todo.title} to a quadrant`} title="Drag to a quadrant" className="task-matrix-handle">⠿</button> : <span aria-hidden="true" />}
-                        {!isExternalView ? <button type="button" aria-label={completing ? `Undo completion for ${todo.title}` : `Complete ${todo.title}`} onClick={() => handleCompleteTodo(todo,`matrix:${q.id}`,0)} className="task-matrix-complete">{completing ? '↶' : <span aria-hidden="true" />}</button> : <span />}
+                        {!isExternalView && canEditTodo(todo) ? <button type="button" aria-label={completing ? `Undo completion for ${todo.title}` : `Complete ${todo.title}`} onClick={() => handleCompleteTodo(todo,`matrix:${q.id}`,0)} className="task-matrix-complete">{completing ? '↶' : <span aria-hidden="true" />}</button> : <span />}
                         <button type="button" onClick={() => onOpenTodo(todo)} title={todo.title || 'Untitled'} aria-describedby={`matrix-info-${todo.projectId || 'personal'}-${todo._id}`} className={`task-matrix-title ${completing ? 'line-through' : ''}`}>{todo.title || 'Untitled'}</button>
                         <div className="task-matrix-secondary"><span className="task-matrix-project" title={todo.projectName || 'Other'}>{todo.projectName || 'Other'}</span>
                         <div className="task-matrix-meta">
@@ -214,13 +218,13 @@ export default function TodoEisenhowerMatrix({
                           <TaskChecklistBadge compact summary={getChecklistSummary?.(todo)} />
                         </div>
                         </div>
-                        {!isExternalView && !completing ? <button type="button" className="task-matrix-action" aria-label={`Actions for ${todo.title}`} aria-expanded={openRows.has(taskViewIdentity(todo))} aria-controls={`matrix-actions-${todo.projectId || 'personal'}-${todo._id}`} disabled={saving || Boolean(deadlineSaves?.[todo._id])} onClick={() => setOpenRows(previous => { const next=new Set(previous); const key=taskViewIdentity(todo); if(next.has(key))next.delete(key);else next.add(key);return next; })}>•••</button> : <span />}
+                        {!isExternalView && canPlanTodo(todo) && !completing ? <button type="button" className="task-matrix-action" aria-label={`Actions for ${todo.title}`} aria-expanded={openRows.has(taskViewIdentity(todo))} aria-controls={`matrix-actions-${todo.projectId || 'personal'}-${todo._id}`} disabled={saving || Boolean(deadlineSaves?.[todo._id])} onClick={() => setOpenRows(previous => { const next=new Set(previous); const key=taskViewIdentity(todo); if(next.has(key))next.delete(key);else next.add(key);return next; })}>•••</button> : <span />}
                       </div>
                       <span className="sr-only" id={`matrix-info-${todo.projectId || 'personal'}-${todo._id}`}>{deadlineDescription(todo,today)}{taskRepeatLabel(todo.recurrence) ? ` · Repeats ${taskRepeatLabel(todo.recurrence).toLowerCase()}` : ''}</span>
                       {saving || deadlineSaves?.[todo._id] ? <p role="status" className="task-matrix-feedback">Saving… Keep your input until confirmation.</p> : null}
-                      <div className="task-matrix-actions" id={`matrix-actions-${todo.projectId || 'personal'}-${todo._id}`} hidden={!openRows.has(taskViewIdentity(todo))}>
+                      <div className="task-matrix-actions" id={`matrix-actions-${todo.projectId || 'personal'}-${todo._id}`} hidden={!canPlanTodo(todo) || !openRows.has(taskViewIdentity(todo))}>
                         <p className="mt-2 text-xs text-slate-600">{todo.source || 'Manual'}{todo.owner ? ` · ${todo.owner}` : ''}{unclassified ? ' · Not prioritised yet' : ''}</p>
-                      {!isExternalView && !completing ? (
+                      {!isExternalView && canPlanTodo(todo) && !completing ? (
                         <label className="mt-3 block text-xs text-slate-500">
                           <span>
                             {saving ? "Saving priority…" : "Move to…"}
@@ -254,7 +258,7 @@ export default function TodoEisenhowerMatrix({
                           ) : null}
                         </label>
                       ) : null}
-                      {!isExternalView && !completing ? <TaskPlanningControls todo={todo} matrix={matrix} today={today} deadlinePending={Boolean(deadlineSaves?.[todo._id])} draft={planningDrafts?.[taskViewIdentity(todo)]} onDraftChange={onPlanningDraftChange ? (field, value, expected) => onPlanningDraftChange(todo, field, value, expected) : undefined} onUpdateTodo={onUpdateTodo} onOpenSourceTodo={onOpenSourceTodo} onNotice={onNotice} /> : null}
+                      {!isExternalView && canPlanTodo(todo) && !completing ? <TaskPlanningControls todo={todo} matrix={matrix} today={today} deadlinePending={Boolean(deadlineSaves?.[todo._id])} draft={planningDrafts?.[taskViewIdentity(todo)]} onDraftChange={onPlanningDraftChange ? (field, value, expected) => onPlanningDraftChange(todo, field, value, expected) : undefined} onUpdateTodo={onUpdateTodo} onOpenSourceTodo={onOpenSourceTodo} onNotice={onNotice} /> : null}
                       </div>
                     </article>
                   );
@@ -268,9 +272,9 @@ export default function TodoEisenhowerMatrix({
             </TodoQuadrantPanel>
         ))}
       </div>
-      {!isExternalView && transientTodos.length > 0 ? (
+      {!isExternalView && !readOnly && transientTodos.some(entry => canEditTodo(entry.todo)) ? (
         <div role="status" aria-live="polite" className="task-matrix-undo-toast">
-          {transientTodos.map((entry) => (
+          {transientTodos.filter(entry => canEditTodo(entry.todo)).map((entry) => (
             <div key={taskViewIdentity(entry.todo)} className="task-matrix-undo-toast-row">
               <span className="truncate">
                 {entry.committing

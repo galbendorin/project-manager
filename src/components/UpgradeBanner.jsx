@@ -7,10 +7,10 @@ import {
 
 // ── Trial Banner (shown at top of app during trial / after expiry) ───
 export const TrialBanner = ({ onUpgrade }) => {
-  const { isTrialActive, isTrialExpired, trialDaysLeft, isStarter } = usePlan();
+  const { isTrialActive, isTrialExpired, trialDaysLeft, isStarter, organization } = usePlan();
   const [dismissed, setDismissed] = useState(false);
 
-  if (dismissed) return null;
+  if (dismissed || organization) return null;
 
   // Trial expired → now on Starter
   if (isTrialExpired || (isStarter && !isTrialActive)) {

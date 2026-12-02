@@ -103,6 +103,7 @@ const MobileTrackerCard = ({ item, progress, onOpen }) => {
 };
 
 const TrackerDetailSheet = ({
+  readOnly,
   item,
   trackerItems,
   tasks,
@@ -121,6 +122,7 @@ const TrackerDetailSheet = ({
   const statusTone = STATUS_COLORS[item.status] || STATUS_COLORS['Not Started'];
 
   const applyUpdate = (key, value) => {
+    if (readOnly) return;
     onUpdateItem(item._id, key, value);
     onPatchCurrent(key, value);
   };
@@ -142,7 +144,7 @@ const TrackerDetailSheet = ({
           <div className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
             Master Tracker
           </div>
-          <button
+          {!readOnly && <button
             onClick={() => {
               if (window.confirm('Delete this tracker item?')) {
                 onRemoveItem(item._id);
@@ -152,7 +154,7 @@ const TrackerDetailSheet = ({
             className="text-sm font-semibold text-rose-500"
           >
             Delete
-          </button>
+          </button>}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(4rem+env(safe-area-inset-bottom))] pt-4">
@@ -179,6 +181,7 @@ const TrackerDetailSheet = ({
             {isManual ? (
               <input
                 type="text"
+                readOnly={readOnly}
                 defaultValue={item.taskName || ''}
                 placeholder="Item name"
                 onBlur={(event) => applyUpdate('taskName', event.target.value || 'New Item')}
@@ -218,6 +221,7 @@ const TrackerDetailSheet = ({
           </div>
 
           <div className="mt-4 space-y-4">
+            {!readOnly && <>
             <div className="rounded-[24px] border border-slate-200 bg-white p-4">
               <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
                 Order
@@ -241,6 +245,7 @@ const TrackerDetailSheet = ({
                 </button>
               </div>
             </div>
+            </>}
 
             <div className="rounded-[24px] border border-slate-200 bg-white p-4">
               <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
@@ -263,7 +268,7 @@ const TrackerDetailSheet = ({
                 {STATUS_OPTIONS.map((option) => (
                   <button
                     key={option}
-                    disabled={Boolean(item.projectPlanLink)}
+                    disabled={readOnly || Boolean(item.projectPlanLink)}
                     onClick={() => applyUpdate('status', option)}
                     className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
                       (item.status || 'Not Started') === option
@@ -285,6 +290,7 @@ const TrackerDetailSheet = ({
                 {RAG_OPTIONS.map((option) => (
                   <button
                     key={option}
+                    disabled={readOnly}
                     onClick={() => applyUpdate('rag', option)}
                     className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
                       (item.rag || 'Green') === option
@@ -304,6 +310,7 @@ const TrackerDetailSheet = ({
               </div>
               <input
                 type="text"
+                readOnly={readOnly}
                 defaultValue={item.owner || ''}
                 placeholder="Assign an owner"
                 onBlur={(event) => applyUpdate('owner', event.target.value)}
@@ -316,6 +323,7 @@ const TrackerDetailSheet = ({
                 Next Action
               </div>
               <textarea
+                readOnly={readOnly}
                 defaultValue={item.nextAction || ''}
                 placeholder="Capture the next step"
                 rows={4}
@@ -329,6 +337,7 @@ const TrackerDetailSheet = ({
                 Notes
               </div>
               <textarea
+                readOnly={readOnly}
                 defaultValue={item.notes || ''}
                 placeholder="Add the current tracker note"
                 rows={5}
@@ -367,6 +376,7 @@ const StatCard = ({ label, value, tone = 'text-slate-800' }) => (
 );
 
 const MobileTrackerView = ({
+  readOnly = false,
   trackerItems,
   tasks,
   onUpdateItem,
@@ -430,12 +440,12 @@ const MobileTrackerView = ({
               </div>
 
               <div className="mt-4 space-y-3">
-                <button
+                {!readOnly && <button
                   onClick={() => onAddManualItem?.()}
                   className="w-full rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white"
                 >
                   + Add Item
-                </button>
+                </button>}
 
                 <select
                   value={filterStatus}
@@ -484,6 +494,7 @@ const MobileTrackerView = ({
 
       {selectedItem && (
         <TrackerDetailSheet
+          readOnly={readOnly}
           item={selectedItem}
           trackerItems={trackerItems}
           tasks={tasks}

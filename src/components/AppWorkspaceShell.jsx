@@ -42,8 +42,10 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
   const {
     canUseAiReport, aiReportsRemaining, canUsePlatformAi,
     limits, effectivePlan, isAdmin, isInTaskGrace, getTaskHardLimit, isReadOnly,
-    refreshProfile, simulatedPlan, setSimulatedPlan, simulatorOptions,
+    refreshProfile, simulatedPlan, setSimulatedPlan, simulatorOptions, organization, organizationMemberships, organizationSchemaAvailable,
   } = usePlan();
+
+  const workspaceReadOnly = Boolean(project.organization_id && (!organization || isReadOnly));
 
   const [activeTab, setActiveTab] = useState(() => getStoredProjectTab(project?.id));
   const skipNextTabPersistRef = useRef(false);
@@ -147,7 +149,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     setTodos,
     setTracker,
     updateRaciData,
-  } = useProjectData(project.id, currentUserId);
+  } = useProjectData(project.id, currentUserId, { readOnly: workspaceReadOnly });
   const taskCompletionSession = useTaskCompletionSession();
   useEffect(() => {
     if (!taskCompletionSession) return undefined;
@@ -208,10 +210,11 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     setActiveTab('schedule');
     setScheduleFocusId(taskId);
     const task = projectData.find((item) => item.id === taskId);
-    if (task) { setEditingTask(task); setIsModalOpen(true); }
-  }, [projectData]);
+    if (task && !workspaceReadOnly) { setEditingTask(task); setIsModalOpen(true); }
+  }, [projectData, workspaceReadOnly]);
   const handleOpenSourceTodo = useCallback((todo, options = {}) => {
     const targetId = options.destinationProjectId || planLinkForTodo(todo)?.projectId || todo.projectId;
+    if (targetId === project.id && project.organization_id && ['promote', 'return'].includes(options.mode)) return false;
     if (targetId !== project.id && (readyProjectId !== project.id || hasPendingProjectSave || saving || planTransactionBusy || offlinePendingSync || pendingProjectSyncCount || saveError)) {
       setSourceMessage('Finish loading or saving this project before opening another project. Your current edits are retained; try again shortly.');
       return false;
@@ -222,10 +225,10 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
       const latest = sourceLeaveState.current;
       return latest.active && latest.owner === currentUserId && latest.projectId === originProjectId && (targetId === originProjectId || !latest.blocked);
     } });
-  }, [project.id, currentUserId, readyProjectId, hasPendingProjectSave, saving, planTransactionBusy, offlinePendingSync, pendingProjectSyncCount, saveError, onOpenSourceTodo]);
+  }, [project.id, project.organization_id, currentUserId, readyProjectId, hasPendingProjectSave, saving, planTransactionBusy, offlinePendingSync, pendingProjectSyncCount, saveError, onOpenSourceTodo]);
   sourceLeaveState.current = { active: true, owner: currentUserId, projectId: project.id, blocked: readyProjectId !== project.id || hasPendingProjectSave || saving || planTransactionBusy || offlinePendingSync || pendingProjectSyncCount > 0 || Boolean(saveError) };
-  const handleMoveToPlan = (todo, destinationProjectId) => !isExternalView && !isReadOnly && handleOpenSourceTodo(todo, { mode: 'promote', destinationProjectId });
-  const handleReturnFromPlan = (todo) => !isExternalView && !isReadOnly && handleOpenSourceTodo(todo, { mode: 'return' });
+  const handleMoveToPlan = (todo, destinationProjectId) => !isExternalView && !workspaceReadOnly && !isReadOnly && handleOpenSourceTodo(todo, { mode: 'promote', destinationProjectId });
+  const handleReturnFromPlan = (todo) => !isExternalView && !workspaceReadOnly && !isReadOnly && handleOpenSourceTodo(todo, { mode: 'return' });
   const handleOpenPlan = (todo) => handleOpenSourceTodo(todo, { mode: 'plan' });
   const handleDeletePlanTask = (taskId) => {
     const task = projectData.find((item) => item.id === taskId);
@@ -247,7 +250,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     const todo = sourceNavigation.todo;
     if (['promote', 'return'].includes(sourceNavigation.mode)) {
       const reference = promotionReference(todo);
-      if (reference && !isExternalView && !isReadOnly) { setActiveTab('schedule'); setIsModalOpen(false); setPlanSetup({ reference, title: todo.title, returning: sourceNavigation.mode === 'return', key: sourceNavigation.id }); }
+      if (reference && !project.organization_id && !isExternalView && !workspaceReadOnly && !isReadOnly) { setActiveTab('schedule'); setIsModalOpen(false); setPlanSetup({ reference, title: todo.title, returning: sourceNavigation.mode === 'return', key: sourceNavigation.id }); }
       else setSourceMessage('This source cannot be scheduled from the current view.');
       consumedSourceRequest.current = sourceNavigation.id; onSourceNavigationHandled?.(); return;
     }
@@ -256,7 +259,9 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     const task = taskId != null ? projectData.find((item) => item.id === taskId) : null;
     const item = todo.originType === 'register' ? registers[todo.originRegisterType]?.find((entry) => entry._id === todo.originItemId) : tracker.find((entry) => entry._id === todo.originItemId);
     if (task) {
-      setActiveTab('schedule'); setScheduleFocusId(task.id); setEditingTask(task); setInsertAfterId(null); setIsModalOpen(true);
+      setActiveTab('schedule');
+      setScheduleFocusId(task.id);
+      if (!workspaceReadOnly) { setEditingTask(task); setInsertAfterId(null); setIsModalOpen(true); }
     } else if (item) {
       const tab = todo.originType === 'register' ? todo.originRegisterType : 'tracker';
       setActiveTab(tab); setSourceFocus({ tab, itemId: todo.originItemId });
@@ -265,7 +270,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     }
     consumedSourceRequest.current = sourceNavigation.id;
     onSourceNavigationHandled?.();
-  }, [sourceNavigation, currentUserId, project.id, readyProjectId, loadingData, usingOfflineSnapshot, saveError, projectData, registers, tracker, onSourceNavigationHandled, isExternalView, isReadOnly]);
+  }, [sourceNavigation, currentUserId, project.id, project.organization_id, readyProjectId, loadingData, usingOfflineSnapshot, saveError, projectData, registers, tracker, onSourceNavigationHandled, isExternalView, isReadOnly, workspaceReadOnly]);
 
   const handleOpenFeedback = useCallback(() => {
     openFeedbackEmail({
@@ -301,6 +306,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     isMobile,
     isOnline,
     launchShortcut,
+    readOnly: workspaceReadOnly,
     projectId: project.id,
     addTodo,
     addRegisterItems,
@@ -321,6 +327,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
   }, [activeModuleType, projectData.length, registers, todos.length, tracker.length]);
 
   const handleAddRegisterEntry = useCallback(() => {
+    if (workspaceReadOnly) return;
     if (activeTab === 'todo') {
       addTodo().then((createdTodo) => {
         if (createdTodo?._id) {
@@ -351,7 +358,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
         },
       });
     }
-  }, [activeSubView, activeTab, addRegisterItem, addTodo, deleteRegisterItem, deleteTodo]);
+  }, [activeSubView, activeTab, addRegisterItem, addTodo, deleteRegisterItem, deleteTodo, workspaceReadOnly]);
 
   const handleDeleteRegisterItemWithUndo = useCallback((registerType, itemId) => {
     const deletedItem = deleteRegisterItem(registerType, itemId);
@@ -504,6 +511,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
   });
 
   const handleOpenModal = (task = null, isInsert = false, afterId = null) => {
+    if (workspaceReadOnly) return;
     setEditingTask(task);
     setInsertAfterId(isInsert ? afterId : null);
     setIsModalOpen(true);
@@ -516,6 +524,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
   };
 
   const handleSaveTask = (taskData) => {
+    if (workspaceReadOnly) return;
     if (editingTask) {
       updateTask(editingTask.id, taskData);
       return;
@@ -525,8 +534,10 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     const hardLimit = getTaskHardLimit();
 
     if (currentCount >= hardLimit) {
-      alert(`Task limit reached (${hardLimit}). Upgrade to Pro for more tasks per project.`);
-      handleOpenPricing();
+      alert(organization
+        ? `This organisation has reached its ${hardLimit}-task limit. Contact a workspace owner or admin.`
+        : `Task limit reached (${hardLimit}). Upgrade to Pro for more tasks per project.`);
+      if (!organization) handleOpenPricing();
       return;
     }
 
@@ -590,6 +601,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
 
       <Header
         projectName={activeTab === 'timesheets' ? 'Timesheet' : project.name}
+        readOnly={workspaceReadOnly}
         moduleType={activeModuleType}
         moduleCount={activeModuleCount}
         isExternalView={isExternalView}
@@ -646,6 +658,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
         <Suspense fallback={<div className="h-full flex items-center justify-center text-sm text-slate-500">Loading view...</div>}>
           {activeTab === 'schedule' ? (
             <ScheduleView
+              readOnly={workspaceReadOnly}
               focusTaskId={scheduleFocusId}
               onFocusTaskHandled={() => setScheduleFocusId(null)}
               tasks={isExternalView ? externalPlanTasks : projectData}
@@ -672,18 +685,21 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
               usePlatformKey={usePlatformKey}
             />
           ) : activeTab === 'timesheets' ? (
-            <TimesheetView
+            project.organization_id ? (
+              <p className="p-5 text-sm text-slate-600">Timesheets are available in Personal projects.</p>
+            ) : <TimesheetView
               currentUserId={currentUserId}
               currentProject={project}
               onBackToProject={() => setActiveTab('schedule')}
             />
           ) : activeTab === 'tracker' ? (
             <TrackerView
+              readOnly={workspaceReadOnly}
               focusItemId={sourceFocus?.tab === 'tracker' ? sourceFocus.itemId : null}
               onFocusItemHandled={() => setSourceFocus(null)}
               trackerItems={projectedTracker}
-              onMoveToPlan={isReadOnly || isExternalView ? undefined : (item) => handleMoveToPlan(promotionTodoFromSource('tracker', item, project.id), project.id)}
-              onReturnFromPlan={isReadOnly || isExternalView ? undefined : (item) => handleReturnFromPlan(promotionTodoFromSource('tracker', item, project.id))}
+              onMoveToPlan={project.organization_id || workspaceReadOnly || isReadOnly || isExternalView ? undefined : (item) => handleMoveToPlan(promotionTodoFromSource('tracker', item, project.id), project.id)}
+              onReturnFromPlan={project.organization_id || workspaceReadOnly || isReadOnly || isExternalView ? undefined : (item) => handleReturnFromPlan(promotionTodoFromSource('tracker', item, project.id))}
               tasks={projectData}
               onUpdateItem={updateTrackerItem}
               onRemoveItem={(id) => { const item = tracker.find((entry) => entry._id === id); if (item?.projectPlanLink) handleReturnFromPlan(promotionTodoFromSource('tracker', item, project.id)); else removeFromTracker(id); }}
@@ -694,6 +710,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
           ) : activeTab === 'statusreport' ? (
             <BlurOverlay tabId="statusreport" onUpgrade={handleOpenPricing}>
               <StatusReportView
+                readOnly={workspaceReadOnly}
                 tasks={projectData}
                 baseline={baseline}
                 registers={registers}
@@ -716,10 +733,13 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
           ) : activeTab === 'todo' ? (
             <BlurOverlay tabId="todo" onUpgrade={handleOpenPricing}>
               <TodoView
-                onQuickCapture={handleOpenQuickCapture}
+                readOnly={workspaceReadOnly}
+                organizationMemberships={organizationMemberships}
+                organizationAccessConfirmed={organizationSchemaAvailable}
+                onQuickCapture={workspaceReadOnly ? undefined : handleOpenQuickCapture}
                 quickCaptureStatus={quickCaptureStatus}
-                onMoveToPlan={isReadOnly || isExternalView ? undefined : handleMoveToPlan}
-                onReturnFromPlan={isReadOnly || isExternalView ? undefined : handleReturnFromPlan}
+                onMoveToPlan={workspaceReadOnly || isReadOnly || isExternalView ? undefined : handleMoveToPlan}
+                onReturnFromPlan={workspaceReadOnly || isReadOnly || isExternalView ? undefined : handleReturnFromPlan}
                 onOpenPlan={handleOpenPlan}
                 onOpenSourceTodo={handleOpenSourceTodo}
                 todos={todos}
@@ -743,6 +763,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
           ) : activeTab === 'stakeholdersmgmt' ? (
             <BlurOverlay tabId="stakeholdersmgmt" onUpgrade={handleOpenPricing}>
               <StakeholdersView
+                readOnly={workspaceReadOnly}
                 registers={registers}
                 isExternalView={isExternalView}
                 onUpdateItem={updateRegisterItem}
@@ -754,6 +775,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
           ) : activeTab === 'financials' ? (
             <BlurOverlay tabId="financials" onUpgrade={handleOpenPricing}>
               <FinancialsView
+                readOnly={workspaceReadOnly}
                 registers={registers}
                 isExternalView={isExternalView}
                 onUpdateItem={updateRegisterItem}
@@ -765,6 +787,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
           ) : activeTab === 'raci' ? (
             <BlurOverlay tabId="raci" onUpgrade={handleOpenPricing}>
               <RACIView
+                readOnly={workspaceReadOnly}
                 projectData={projectData}
                 registers={registers}
                 updateRaciData={updateRaciData}
@@ -773,13 +796,14 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
           ) : (
             <BlurOverlay tabId={activeTab} onUpgrade={handleOpenPricing}>
               <RegisterView
+                readOnly={workspaceReadOnly}
                 focusItemId={sourceFocus?.tab === activeTab ? sourceFocus.itemId : null}
                 onFocusItemHandled={() => setSourceFocus(null)}
                 registerType={activeTab}
                 items={projectedRegisters[activeTab] || []}
-                onMoveToPlan={activeTab === 'actions' && !isReadOnly && !isExternalView ? (item) => handleMoveToPlan(promotionTodoFromSource('action', item, project.id), project.id) : undefined}
+                onMoveToPlan={activeTab === 'actions' && !project.organization_id && !workspaceReadOnly && !isReadOnly && !isExternalView ? (item) => handleMoveToPlan(promotionTodoFromSource('action', item, project.id), project.id) : undefined}
                 onOpenPlan={activeTab === 'actions' ? (item) => handleOpenPlan(promotionTodoFromSource('action', item, project.id)) : undefined}
-                onReturnFromPlan={activeTab === 'actions' && !isReadOnly && !isExternalView ? (item) => handleReturnFromPlan(promotionTodoFromSource('action', item, project.id)) : undefined}
+                onReturnFromPlan={activeTab === 'actions' && !project.organization_id && !workspaceReadOnly && !isReadOnly && !isExternalView ? (item) => handleReturnFromPlan(promotionTodoFromSource('action', item, project.id)) : undefined}
                 isExternalView={isExternalView}
                 onUpdateItem={updateRegisterItem}
                 onDeleteItem={(type, id) => { const item = registers[type]?.find((entry) => entry._id === id); if (type === 'actions' && item?.projectPlanLink) handleReturnFromPlan(promotionTodoFromSource('action', item, project.id)); else handleDeleteRegisterItemWithUndo(type, id); }}
@@ -790,7 +814,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
         </Suspense>
       </main>
 
-      {isMobile && !showPricing && !showBilling && !isModalOpen ? (
+      {isMobile && !workspaceReadOnly && !showPricing && !showBilling && !isModalOpen ? (
         <MobileQuickCapture
           hideTrigger={activeTab === 'todo' && !isExternalView}
           isOpen={isQuickCaptureOpen}
@@ -846,13 +870,13 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
       />
 
       <TaskModal
-        isOpen={isModalOpen}
+        isOpen={!workspaceReadOnly && isModalOpen}
         onClose={handleCloseModal}
         onSave={handleSaveTask}
         task={editingTask}
         insertAfterId={insertAfterId}
       />
-      {planSetup ? <ScheduleTaskSetup key={`${currentUserId}:${project.id}:${planSetup.key}`} reference={planSetup.reference} title={planSetup.title} returning={planSetup.returning} onPrepare={preparePlanPromotion} onCommit={commitPlanPromotion} onClose={() => setPlanSetup(null)} onSaved={(ack) => { setPlanSetup(null); if (!planSetup.returning) setPendingScheduledTaskId(ack.task_id); }} /> : null}
+      {!workspaceReadOnly && planSetup ? <ScheduleTaskSetup key={`${currentUserId}:${project.id}:${planSetup.key}`} reference={planSetup.reference} title={planSetup.title} returning={planSetup.returning} onPrepare={preparePlanPromotion} onCommit={commitPlanPromotion} onClose={() => setPlanSetup(null)} onSaved={(ack) => { setPlanSetup(null); if (!planSetup.returning) setPendingScheduledTaskId(ack.task_id); }} /> : null}
 
       {showPricing ? (
         <Suspense fallback={null}>

@@ -233,6 +233,7 @@ export default function TodoKanbanBoard({
   getChecklistSummary,
   isExternalView,
   kanbanAvailable,
+  unavailableMessage,
   kanbanMessage,
   moveCardToColumn,
   onDeleteTodo,
@@ -357,7 +358,7 @@ export default function TodoKanbanBoard({
     return (
       <div className="px-5 py-8">
         <div className="rounded-[24px] border border-slate-200 bg-slate-50 px-5 py-6 text-sm text-slate-600">
-          Kanban works at the single-project level. Switch scope to `This Project + Other`, or open a specific project and use the Kanban view there.
+          {unavailableMessage || 'Kanban is available when viewing a single project. Switch scope to This Project + Other.'}
         </div>
       </div>
     );

@@ -82,7 +82,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
   const [sampleProjectError, setSampleProjectError] = useState('');
   const [shareProjectId, setShareProjectId] = useState(null);
   const [accountPanel, setAccountPanel] = useState(null);
-  const [storedLastProject, setStoredLastProject] = useState(() => loadLastProject());
+  const [storedLastProject, setStoredLastProject] = useState(() => loadLastProject(user?.id));
   const supportsIsDemoRef = useRef(true);
   const supportsProjectMembersRef = useRef(true);
   const supportsOrganizationColumnRef = useRef(true);
@@ -249,8 +249,8 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
     setShareProjectId((currentId) => (
       currentId && projects.some((project) => project.id === currentId) ? currentId : null
     ));
-    setStoredLastProject(loadLastProject());
-  }, [projects]);
+    setStoredLastProject(loadLastProject(user?.id));
+  }, [projects, user?.id]);
 
   // Bug A fix: use a separate handler that doesn't trigger re-renders during typing
   const handleNameChange = useCallback((e) => {

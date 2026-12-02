@@ -92,14 +92,15 @@ const TodoListCard = ({
   onOpenTodo,
   pendingCompletedTodos,
   showCompletionTick,
+  canEditTodo = () => true,
   statusClass,
   todo,
 }) => {
   const isCompleted = todo.status === 'Done';
   const isPendingCompletion = Object.prototype.hasOwnProperty.call(pendingCompletedTodos, taskViewIdentity(todo));
-  const canDelete = !isExternalView && !todo.isDerived && todo.status !== 'Done';
-  const canDragTodo = !isExternalView && typeof canReorderTodo === 'function' && canReorderTodo(todo);
-  const canMove = !isExternalView && todo.status !== 'Done';
+  const canDelete = !isExternalView && canEditTodo(todo) && !todo.isDerived && todo.status !== 'Done';
+  const canDragTodo = !isExternalView && canEditTodo(todo) && typeof canReorderTodo === 'function' && canReorderTodo(todo);
+  const canMove = !isExternalView && canDragTodo && todo.status !== 'Done';
   const canMoveUp = canDragTodo && canMoveTodo?.(todo, -1);
   const canMoveDown = canDragTodo && canMoveTodo?.(todo, 1);
 
@@ -137,7 +138,7 @@ const TodoListCard = ({
           </div>
         ) : null}
 
-        {showCompletionTick ? (
+        {showCompletionTick && canEditTodo(todo) ? (
           <div className="pt-0.5">
             <CompletionTickButton
               checked={isCompleted}
@@ -249,6 +250,7 @@ export default function TodoBucketSection({
   setQuickAddValue,
   setSelectedMobileTodo,
   showCompletionTick,
+  canEditTodo = () => true,
   showProjectPicker,
   showQuickAdd,
   statusClass,
@@ -314,6 +316,7 @@ export default function TodoBucketSection({
                 onOpenTodo={setSelectedMobileTodo}
                 pendingCompletedTodos={pendingCompletedTodos}
                 showCompletionTick={showCompletionTick}
+                        canEditTodo={canEditTodo}
                 statusClass={statusClass}
                 todo={todo}
               />

@@ -22,6 +22,7 @@ export function useTodoEisenhowerMatrix({
   today,
   calendarEnabled = false,
   computeGroups = true,
+  canPlanTodo = () => true,
 }) {
   const [preferences, setPreferences] = useState({});
   const [ready, setReady] = useState(false);
@@ -56,13 +57,13 @@ export function useTodoEisenhowerMatrix({
   const [calendarCheckNonce, setCalendarCheckNonce] = useState(0);
   const [calendarSchema, setCalendarSchema] = useState({ context: null, available: false, error: '' });
   const session = useRef(null);
-  const latest = useRef({ todos, today });
+  const latest = useRef({ todos, today, canPlanTodo });
   const latestKeysRef = useRef(keySignature);
   latestKeysRef.current = keySignature;
   const wasOfflineRef = useRef(!online);
   useEffect(() => {
-    latest.current = { todos, today };
-  }, [todos, today]);
+    latest.current = { todos, today, canPlanTodo };
+  }, [todos, today, canPlanTodo]);
   useEffect(() => {
     const scope = {
       owner: currentUserId,
@@ -342,6 +343,7 @@ export function useTodoEisenhowerMatrix({
       );
       if (
         !current ||
+        !latest.current.canPlanTodo(current) ||
         current.status === "Done" ||
         scope.writes.has(key)
       )

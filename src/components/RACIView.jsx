@@ -44,7 +44,7 @@ const DEFAULT_ROLES = [
   'Business Sponsor'
 ];
 
-const RACIView = ({ registers, updateRaciData }) => {
+const RACIView = ({ registers, updateRaciData, readOnly = false }) => {
   const raciData = useMemo(() => {
     const raw = registers?._raci?.[0];
     return {
@@ -70,8 +70,9 @@ const RACIView = ({ registers, updateRaciData }) => {
   const { roles, assignments } = raciData;
 
   const saveRaci = useCallback((newAssignments, newRoles) => {
+    if (readOnly) return;
     updateRaciData(newAssignments, newRoles);
-  }, [updateRaciData]);
+  }, [readOnly, updateRaciData]);
 
   const getKey = (taskId, role) => `${taskId}::${role}`;
   const getValue = (taskId, role) => normalizeRaciValue(assignments[getKey(taskId, role)] || '');
@@ -203,7 +204,7 @@ const RACIView = ({ registers, updateRaciData }) => {
             {raciTasks.length} activities × {roles.length} roles
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        {!readOnly && <div className="flex items-center gap-2">
           {showAddTask ? (
             <div className="flex items-center gap-1">
               <input autoFocus type="text" value={newTaskName} onChange={(e) => setNewTaskName(e.target.value)}
@@ -226,7 +227,7 @@ const RACIView = ({ registers, updateRaciData }) => {
           ) : (
             <button onClick={() => setShowAddRole(true)} className="text-[10px] font-medium text-indigo-700 border border-indigo-200 hover:bg-indigo-50 px-3 py-1.5 rounded-lg transition-all">+ Role</button>
           )}
-        </div>
+        </div>}
       </div>
 
       <div className="flex-none px-4 py-2 border-b border-slate-100 flex items-center gap-4 flex-wrap">
@@ -274,10 +275,10 @@ const RACIView = ({ registers, updateRaciData }) => {
                       ) : (
                         <>
                           <span className="text-[9px] font-bold text-slate-600 uppercase tracking-wider leading-tight text-center">{role}</span>
-                          <div className="flex items-center gap-2">
+                          {!readOnly && <div className="flex items-center gap-2">
                             <button onClick={() => handleStartRoleEdit(idx)} className="text-[8px] text-slate-300 hover:text-indigo-500 transition-colors leading-none" title="Rename role">✎</button>
                             <button onClick={() => handleRemoveRole(role)} className="text-[8px] text-slate-300 hover:text-rose-400 transition-colors leading-none" title="Remove role">✕</button>
-                          </div>
+                          </div>}
                         </>
                       )}
                     </div>
@@ -295,7 +296,7 @@ const RACIView = ({ registers, updateRaciData }) => {
                   <tr key={task.id} className={`border-b border-slate-100 ${isPhase ? 'bg-indigo-50/40' : isMilestone ? 'bg-violet-50/30' : isCustom ? 'bg-emerald-50/20' : 'bg-white'} hover:bg-slate-50/50`}>
                     <td className="px-3 py-2.5 sticky left-0 bg-inherit z-10 border-r border-slate-100">
                       <div className="flex items-center gap-2">
-                        {isCustom && <button onClick={() => handleRemoveCustomTask(customIdx)} className="text-[9px] text-slate-300 hover:text-rose-400 flex-none">✕</button>}
+                        {isCustom && !readOnly && <button onClick={() => handleRemoveCustomTask(customIdx)} className="text-[9px] text-slate-300 hover:text-rose-400 flex-none">✕</button>}
                         <span className={`text-[11px] leading-snug ${isPhase ? 'font-bold text-slate-800' : isMilestone ? 'font-semibold text-violet-700' : isCustom ? 'font-medium text-emerald-700' : 'text-slate-600'}`}>
                           {isMilestone && <span className="text-violet-400 mr-1">◆</span>}
                           {isCustom && <span className="text-emerald-400 mr-1">+</span>}
@@ -312,13 +313,14 @@ const RACIView = ({ registers, updateRaciData }) => {
                         <td key={role} className="px-1 py-2 text-center relative">
                           <div data-raci-editor="true" className="inline-flex flex-col items-center">
                             <button
+                              disabled={readOnly}
                               onClick={() => setActiveCell(isActive ? null : cellKey)}
                               className={`w-11 h-7 rounded border text-[11px] font-black transition-all cursor-pointer ${getRaciColorClass(val)}`}
                               title={getRaciTitle(val)}
                             >
                               {val || '·'}
                             </button>
-                            {isActive && (
+                            {!readOnly && isActive && (
                               <div className="absolute top-full mt-1 z-20 bg-white border border-slate-200 rounded-md shadow-lg p-1.5 flex items-center gap-1">
                                 {RACI_KEYS.map((valueKey) => {
                                   const selected = selectedValues.includes(valueKey);

@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, lazy, Suspense } from 'react';
 import { useAuth } from './contexts/AuthContext';
+import { supabase } from './lib/supabase';
 import { ProjectPlanProvider, usePlan } from './contexts/PlanContext';
 import { useCheckoutStatus, CheckoutToast } from './hooks/useCheckoutStatus.jsx';
 import OfflineBanner from './components/OfflineBanner';
@@ -30,6 +31,7 @@ import { activatePendingServiceWorker, hasPendingServiceWorker } from './utils/r
 import { AppStartupReady } from './components/AppErrorBoundary';
 import { canAccessItilQuiz } from './utils/itilQuizAccess';
 import { hasPendingFinanceInvitation } from './utils/financeAccess';
+import { resolveOrganizationProjectPlan } from './utils/planAccess';
 import TaskCompletionSessionOverlay from './components/TaskCompletionSessionOverlay';
 
 const AuthPage = lazy(() => import('./components/AuthPage'));
@@ -179,7 +181,16 @@ function App() {
   const checkoutStatus = useCheckoutStatus();
   const isOnline = useOnlineStatus();
   const [currentProject, setCurrentProject] = useState(null);
-  const selectSourceProject = useCallback((project) => { setCurrentProject(project); saveLastProject(project); }, []);
+  const userId = user?.id;
+  const projectAccess = resolveOrganizationProjectPlan(currentProject, organizationMemberships);
+  const organizationAccessLost = Boolean(projectAccess && !projectAccess.role
+    && !organizationMembershipsLoading && !organizationMembershipsUnavailable);
+  const [workspaceAccessNotice, setWorkspaceAccessNotice] = useState('');
+  const selectSourceProject = useCallback((project) => {
+    setWorkspaceAccessNotice('');
+    setCurrentProject(project);
+    saveLastProject(project, userId);
+  }, [userId]);
   const sourceNavigation = useTodoSourceNavigation(user?.id, selectSourceProject);
   const [accentTheme, setAccentTheme] = useState(() => loadAccentTheme());
   const [currentPath, setCurrentPath] = useState(() => getInitialAppPath());
@@ -235,9 +246,9 @@ function App() {
 
   const openProjectSelector = useCallback(() => {
     setCurrentProject(null);
-    clearLastProject();
+    clearLastProject(userId);
     navigateToPath('/');
-  }, [navigateToPath]);
+  }, [navigateToPath, userId]);
 
   const handleApplyUpdate = useCallback(async () => {
     setApplyingUpdate(true);
@@ -252,20 +263,46 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || currentProject || currentPath !== '/' || hasPendingFinanceAccess) return;
-
-    const savedProject = loadLastProject();
+    if (!userId || currentProject || currentPath !== '/' || hasPendingFinanceAccess) return;
+    const savedProject = loadLastProject(userId);
     if (!savedProject?.id) return;
-    if (savedProject.organization_id) {
-      if (organizationMembershipsLoading || organizationMembershipsUnavailable) return;
-      if (!organizationMemberships.some(entry => entry.organizationId === savedProject.organization_id)) {
-        clearLastProject();
-        return;
+    let canceled = false;
+    const restore = async () => {
+      let next = savedProject;
+      if (isOnline) {
+        let { data, error } = await supabase.from('projects')
+          .select('id,name,user_id,organization_id').eq('id', savedProject.id).maybeSingle();
+        if (['42703', 'PGRST204'].includes(error?.code) && error.message?.includes('organization_id')) {
+          ({ data, error } = await supabase.from('projects')
+            .select('id,name,user_id').eq('id', savedProject.id).maybeSingle());
+        }
+        if (canceled || error) return;
+        if (!data) {
+          if (loadLastProject(userId)?.id === savedProject.id) clearLastProject(userId);
+          return;
+        }
+        next = { ...savedProject, organization_id: null, ...data };
       }
-    }
-    setCurrentProject(savedProject);
+      if (next.organization_id) {
+        if (organizationMembershipsLoading || organizationMembershipsUnavailable) return;
+        if (!organizationMemberships.some(entry => entry.organizationId === next.organization_id)) {
+          clearLastProject(userId);
+          return;
+        }
+      }
+      if (!canceled) setCurrentProject(current => current || next);
+    };
+    void restore().catch(() => {});
+    return () => { canceled = true; };
   }, [currentPath, currentProject, hasPendingFinanceAccess, organizationMemberships,
-    organizationMembershipsLoading, organizationMembershipsUnavailable, user]);
+    organizationMembershipsLoading, organizationMembershipsUnavailable, isOnline, userId]);
+
+  useEffect(() => {
+    if (organizationAccessLost) {
+      setWorkspaceAccessNotice('Your access to that organisation project has ended.');
+      openProjectSelector();
+    }
+  }, [organizationAccessLost, openProjectSelector]);
 
   useEffect(() => {
     if (planLoading || currentPath !== '/finance' || !hasPendingFinanceAccess) return;
@@ -352,7 +389,7 @@ function App() {
     </div>
   ) : null;
 
-  if (!currentProject) {
+  if (!currentProject || organizationAccessLost) {
     const activeToolRoute = getAuthenticatedToolRoute(currentPath);
     const ActiveToolShell = activeToolRoute ? TOOL_SHELL_BY_ID[activeToolRoute.id] : null;
     const toolAccess = resolveAuthenticatedToolAccess(activeToolRoute, {
@@ -394,8 +431,7 @@ function App() {
       pageContent = renderLazyPage(
         <ProjectSelector
           onSelectProject={(project) => {
-            setCurrentProject(project);
-            saveLastProject(project);
+            selectSourceProject(project);
             navigateToPath('/');
           }}
           onOpenTrack={() => navigateToPath('/track')}
@@ -417,6 +453,7 @@ function App() {
       <>
         <OfflineBanner isOnline={isOnline} />
         {updateNotice}
+        {workspaceAccessNotice && <p role="status" className="bg-amber-50 px-4 py-2 text-center text-sm text-amber-900">{workspaceAccessNotice}</p>}
         {pageContent}
         <CheckoutToast status={checkoutStatus} />
         <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />
@@ -431,7 +468,7 @@ function App() {
       {renderLazyPage(
         <ProjectPlanProvider project={currentProject}>
           <MainApp
-            key={currentProject.id}
+            key={`${currentProject.id}:${projectAccess?.isReadOnly ? 'viewer' : 'editor'}`}
             sourceNavigation={sourceNavigation.request}
             onSourceNavigationHandled={sourceNavigation.clear}
             onOpenSourceTodo={sourceNavigation.openSource}
@@ -442,17 +479,13 @@ function App() {
             onAccentThemeChange={setAccentTheme}
             isOnline={isOnline}
             launchShortcut={currentPath === '/' ? launchShortcut : null}
-            onBackToProjects={() => {
-              setCurrentProject(null);
-              clearLastProject();
-              navigateToPath('/');
-            }}
+            onBackToProjects={openProjectSelector}
           />
         </ProjectPlanProvider>,
         'Loading project...'
       )}
       <CheckoutToast status={checkoutStatus} />
-      <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />
+      {!projectAccess?.isReadOnly && <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />}
       {sourceNavigation.error ? <p role="alert" className="fixed bottom-4 left-4 right-4 z-[90] rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">{sourceNavigation.error}</p> : null}
     </>
   );
