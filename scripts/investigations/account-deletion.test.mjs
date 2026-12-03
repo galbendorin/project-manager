@@ -293,7 +293,7 @@ async function applyOrganizationMigrations() {
   }
   for (const name of [
     '20261201181000_add_organizations.sql', '20261201190000_organization_operations.sql', '20261201210000_organization_lifecycle.sql',
-    '20261202220000_organization_save_retries.sql',
+    '20261202220000_organization_save_retries.sql', '20261203100000_organization_recreate_closed.sql',
   ]) {
     await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
   }
@@ -380,6 +380,34 @@ test('organisation operations integrate with guarded deletion and preserve perso
       assert.equal(waiting, 1);
       assert.equal(await scalar('select count(*)::int from organizations where name=$1', [name]), 1);
     } finally { await writer.close(); }
+  });
+
+  await t.test('closed creates offer one stable successor while removed access never offers one', async () => {
+    const owner = await user(), coOwner = await user();
+    const input = { name: 'Recreated organisation' };
+    const requestId = randomUUID();
+    const original = await organizationSave(owner, 'create', input, requestId);
+    assert.equal((await organizationOp(owner, 'update', { organizationId: original.organizationId, delete: true })).code, 'ok');
+
+    const closed = await organizationSave(owner, 'create', input, requestId);
+    assert.equal(closed.code, 'not_found');
+    assert.match(closed.nextCreateRequestId, /^[0-9a-f-]{36}$/);
+    assert.notEqual(closed.nextCreateRequestId, requestId);
+    assert.deepEqual(await organizationSave(owner, 'create', input, requestId), closed);
+    assert.equal(await scalar('select count(*)::int from organizations where name=$1', [input.name]), 0);
+
+    const recreated = await organizationSave(owner, 'create', input, closed.nextCreateRequestId);
+    assert.equal(recreated.code, 'ok');
+    assert.notEqual(recreated.organizationId, original.organizationId);
+    assert.deepEqual(await organizationSave(owner, 'create', input, closed.nextCreateRequestId), recreated);
+    assert.equal(await scalar('select count(*)::int from organizations where name=$1', [input.name]), 1);
+
+    const { organizationId } = recreated;
+    assert.equal((await sendOrganizationInvite(owner, organizationId, coOwner, 'owner')).code, 'ok');
+    assert.equal((await organizationOp(coOwner, 'accept-invites')).acceptedCount, 1);
+    assert.equal((await organizationOp(coOwner, 'member-remove', { organizationId, userId: owner })).code, 'ok');
+    assert.deepEqual(await organizationSave(owner, 'create', input, closed.nextCreateRequestId), { code: 'not_found' });
+    assert.equal(await scalar('select count(*)::int from organizations where name=$1', [input.name]), 1);
   });
 
   await t.test('personal accounts remain deletable and unknown dependants still fail closed', async () => {
