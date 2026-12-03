@@ -171,7 +171,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
     return { data, error };
   }, [runProjectQuery]);
   const { projects, loading, loadingMessage, error: loadError, fetchProjects } = useProjectHomeLoading({
-    userId: user?.id, queryProjects, normalizeProject,
+    userId: user?.id, isOnline, queryProjects, normalizeProject,
   });
   const workspace = useOrganizationWorkspaces({
     userId: user?.id, isOnline, schemaAvailable: organizationSchemaAvailable,
@@ -543,7 +543,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                   </button>
                 ) : null}
 
-                {!organization && <>
+                {!organization && isOnline && <>
                 <form
                   onSubmit={handleCreateSubmit}
                   className="pm-surface-soft mt-5 rounded-[28px] p-4 sm:p-5"
@@ -610,7 +610,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
 
                 <div className="mt-6">
                   <div className="mb-3 flex items-center justify-between">
-                    <h3 className="pm-kicker text-sm">Projects</h3>
+                    <h3 className="pm-kicker text-sm">{isOnline ? 'Projects' : 'Saved on this device'}</h3>
                     <span className="text-xs text-slate-600">{loading ? loadingMessage : loadError && visibleProjects.length === 0 ? 'Unavailable' : `${visibleProjects.length} visible`}</span>
                   </div>
 
@@ -636,11 +636,13 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                       </div>
                     ) : loadError && visibleProjects.length === 0 ? null : visibleProjects.length === 0 ? (
                       <div className="pm-surface-card rounded-[24px] px-4 py-12 text-center shadow-sm">
-                        {!organization && <div className="mb-3 text-4xl">📋</div>}
+                        {!organization && isOnline && <div className="mb-3 text-4xl">📋</div>}
                         <p className="mb-1 font-medium text-slate-700">
-                          {organization ? 'No projects in this organisation yet' : 'Your workspace is ready for its first project'}
+                          {!isOnline ? 'No projects saved on this device' : organization ? 'No projects in this organisation yet' : 'Your workspace is ready for its first project'}
                         </p>
-                        <p className="text-sm text-slate-600">{organization
+                        <p className="text-sm text-slate-600">{!isOnline
+                          ? 'Open a personal project while online to make it available offline.'
+                          : organization
                           ? canManageOrganization(organizationRole) ? 'Move a personal project from Org settings.' : 'Projects will appear here when they’re added.'
                           : 'Create a project above or add the sample project to explore the workspace.'}
                         </p>
@@ -688,7 +690,7 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                             </div>
 
                             <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-                              {!organization && supportsProjectMembersRef.current && project.isOwned && (
+                              {isOnline && !organization && supportsProjectMembersRef.current && project.isOwned && (
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -704,10 +706,9 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
                               <span className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition group-hover:border-violet-200 group-hover:text-violet-700">
                                 Open
                               </span>
-                              {(organization ? canManageOrganization(organizationRole) : project.isOwned) && (
+                              {isOnline && (organization ? canManageOrganization(organizationRole) : project.isOwned) && (
                                 <button
                                   onClick={(e) => deleteProject(project.id, e)}
-                                  disabled={Boolean(organization && !isOnline)}
                                   className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                                   title="Delete project"
                                   type="button"
