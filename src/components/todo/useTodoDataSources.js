@@ -5,6 +5,16 @@ import { mapManualTodoRow } from '../../hooks/projectData/manualTodoUtils';
 import { isShoppingListProject } from '../../utils/todoCommandCentre';
 import { loadAllManualTodos } from './todoViewHelpers';
 
+async function readTodoProjects(fields) {
+  const read = columns => readCompleteTodoRows(() => supabase.from('projects')
+    .select(columns, { count: 'exact' }).order('id', { ascending: true }));
+  const result = await read(`${fields}, organization_id`);
+  if (['42703', 'PGRST204'].includes(result.error?.code) && result.error?.message?.includes('organization_id')) {
+    return read(fields);
+  }
+  return result;
+}
+
 export function useTodoDataSources({
   activeSession,
   currentUserId,
@@ -24,10 +34,7 @@ export function useTodoDataSources({
     const loadProjectOptions = async () => {
       if (!currentUserId || scope === 'all') return;
 
-      const { data, error } = await readCompleteTodoRows(() => supabase
-        .from('projects')
-        .select('id, name', { count: 'exact' })
-        .order('id', { ascending: true }));
+      const { data, error } = await readTodoProjects('id, name');
 
       if (cancelled) return;
       if (error) {
@@ -57,10 +64,7 @@ export function useTodoDataSources({
       const revision = sourceMutationRevision.current;
       try {
       const [projectResponse, manualTodoResponse] = await Promise.all([
-        readCompleteTodoRows(() => supabase
-          .from('projects')
-          .select('id, name, tasks, registers, tracker, version', { count: 'exact' })
-          .order('id', { ascending: true })),
+        readTodoProjects('id, name, tasks, registers, tracker, version'),
         loadAllManualTodos(),
       ]);
 
@@ -80,7 +84,7 @@ export function useTodoDataSources({
           setAllProjectManualTodos((manualTodoResponse.data || [])
             .map(mapManualTodoRow)
             .filter((todo) => !todo.projectId || professionalProjectIds.has(todo.projectId)));
-        setProjectOptions(professionalProjects.map(({ id, name }) => ({ id, name })));
+        setProjectOptions(professionalProjects.map(({ id, name, organization_id }) => ({ id, name, organization_id })));
         setSourceLoadState({ owner: currentUserId, confirmed: true, error: '' });
       }
       } catch {

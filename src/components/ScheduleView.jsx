@@ -5,7 +5,8 @@ import AiAssistantPanel from './AiAssistantPanel';
 import { buildVisibleTasks } from '../utils/helpers';
 import { usePlan } from '../contexts/PlanContext';
 
-const ScheduleView = ({ 
+const ScheduleView = ({
+  readOnly = false,
   tasks,
   focusTaskId,
   onFocusTaskHandled,
@@ -213,7 +214,7 @@ const ScheduleView = ({
       )}
 
       {/* AI Assistant banner — only for plans with AI access */}
-      {canUseAiAssistant && (
+      {canUseAiAssistant && !readOnly && (
         <div className="pm-ai-banner flex-none px-3 sm:px-4 py-2.5 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4 min-w-0">
             <button
@@ -240,7 +241,7 @@ const ScheduleView = ({
 
       {/* AI Assistant Panel (slide-over drawer) */}
       <AiAssistantPanel
-        isOpen={showAiPanel}
+        isOpen={!readOnly && showAiPanel}
         onClose={() => setShowAiPanel(false)}
         aiSettings={aiSettings}
         currentTasks={tasks}
@@ -266,6 +267,7 @@ const ScheduleView = ({
           }}
         >
           <ScheduleGrid
+            readOnly={readOnly}
             focusTaskId={focusTaskId}
             onFocusTaskHandled={onFocusTaskHandled}
             allTasks={tasks}

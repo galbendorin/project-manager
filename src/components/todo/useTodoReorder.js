@@ -7,6 +7,7 @@ import {
 
 export function useTodoReorder({
   bucketSections,
+  canReorderTodo,
   handleUpdateTodo,
   isExternalView,
   moveCardToPosition,
@@ -18,8 +19,9 @@ export function useTodoReorder({
   const canDragReorderTodo = useCallback((todo) => (
     Boolean(onUpdateTodo)
     && canReorderTodoItem(todo, { isExternalView })
+    && canReorderTodo(todo)
     && (!todo?.isDerived || scope === 'project')
-  ), [isExternalView, onUpdateTodo, scope]);
+  ), [canReorderTodo, isExternalView, onUpdateTodo, scope]);
 
   const persistTodoReorder = useCallback(async (todo, sourceBucketKey, targetBucketKey, targetIndex) => {
     if (!canDragReorderTodo(todo)) return;

@@ -395,6 +395,32 @@ if (repaired) {
       await db.query('delete from public.meal_plan_weeks where id=$1', [week]);
     }
   });
+
+  test('the organisation migration preserves household policies, plans and Shopping batch approvals', async () => {
+    const policySql = `select tablename,policyname,roles,cmd,qual,with_check from pg_policies
+      where schemaname='public' and tablename not in ('organizations','organization_members','organization_invites')
+        and strpos(policyname,'_org_')=0 order by tablename,policyname`;
+    const householdPolicies = (await db.query(policySql)).rows;
+    const planEntriesSql = 'select to_jsonb(e) entry from public.meal_plan_entries e order by id';
+    const entries = (await db.query(planEntriesSql)).rows;
+    await db.exec(`alter table public.projects add column is_demo boolean not null default false;
+      create table public.user_profiles(id uuid primary key)`);
+    await db.exec(await readFile(new URL('../../supabase/migrations/20261201181000_add_organizations.sql', import.meta.url), 'utf8'));
+    assert.deepEqual((await db.query(policySql)).rows, householdPolicies);
+    assert.deepEqual((await db.query(planEntriesSql)).rows, entries);
+
+    const visible = await probe(ids.member, 'select id from public.meal_plan_entries order by id');
+    assert.deepEqual(new Set(visible.rows.map(row => row.id)), new Set([ids.entry, ids.memberEntry]));
+    await assert.rejects(probe(ids.member, 'update public.meal_plan_entries set meal_id=$1 where id=$2',
+      [ids.otherMeal, ids.memberEntry]), error => ['23503', '42501'].includes(error.code));
+    for (const version of [2, 3]) {
+      const { rows: [{ result }] } = await probe(ids.member,
+        `select to_jsonb(public.apply_shopping_list_add_v${version}($1,$2,$3,null,'','meal_plan',$4)) result`,
+        [randomUUID(), ids.project, `Q08 after organisations v${version}`, ids.batch]);
+      const item = version === 3 ? result.current_item : result;
+      assert.equal(item.source_batch_id, ids.batch);
+    }
+  });
 }
 
 if (!repaired) {

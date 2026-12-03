@@ -19,6 +19,10 @@ export function useTodoSourceNavigation(currentUserId, selectProject) {
       const { data, error: failure } = await supabase.from('projects').select('*').eq('id', targetProjectId).maybeSingle();
       if (!alive.current || owner.current !== currentUserId || attempt !== epoch.current) return false;
       if (failure || !data || data.id !== targetProjectId || isShoppingListProject(data)) throw new Error('Source project is unavailable. Check your access and try again.');
+      if (data.organization_id && ['promote', 'return'].includes(mode)) {
+        setError('Task moves into or out of Project Plan are available in Personal projects.');
+        return false;
+      }
       if (canLeave && !canLeave(data.id)) {
         setError('The current workspace changed or still has unsaved edits. Your work is retained; retry after saving.');
         return false;

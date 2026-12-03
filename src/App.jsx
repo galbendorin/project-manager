@@ -1,10 +1,12 @@
 import React, { useState, useCallback, useEffect, lazy, Suspense } from 'react';
 import { useAuth } from './contexts/AuthContext';
-import { usePlan } from './contexts/PlanContext';
+import { supabase } from './lib/supabase';
+import { ProjectPlanProvider, usePlan } from './contexts/PlanContext';
 import { useCheckoutStatus, CheckoutToast } from './hooks/useCheckoutStatus.jsx';
 import OfflineBanner from './components/OfflineBanner';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useTodoSourceNavigation } from './hooks/useTodoSourceNavigation';
+import { readDeletionAttemptNotice } from './utils/deletionAttemptNotice';
 import { applyAccentTheme, loadAccentTheme, saveAccentTheme } from './utils/appearance';
 import {
   clearLastProject,
@@ -29,6 +31,7 @@ import { activatePendingServiceWorker, hasPendingServiceWorker } from './utils/r
 import { AppStartupReady } from './components/AppErrorBoundary';
 import { canAccessItilQuiz } from './utils/itilQuizAccess';
 import { hasPendingFinanceInvitation } from './utils/financeAccess';
+import { resolveOrganizationProjectPlan } from './utils/planAccess';
 import TaskCompletionSessionOverlay from './components/TaskCompletionSessionOverlay';
 
 const AuthPage = lazy(() => import('./components/AuthPage'));
@@ -168,17 +171,30 @@ const getUserDisplayName = (user) => {
 function App() {
   const {
     user, loading: authLoading, signOut, isPasswordRecovery, taskCompletionSession, mfaChallengeRequired, mfaChecking,
+    accountDeletionNotice,
   } = useAuth();
   const {
     financeHouseholdAccess,
     financeToolsEnabled,
     householdToolsEnabled,
     loading: planLoading,
+    organizationMemberships = [],
+    organizationMembershipsLoading = false,
+    organizationMembershipsUnavailable = false,
   } = usePlan();
   const checkoutStatus = useCheckoutStatus();
   const isOnline = useOnlineStatus();
   const [currentProject, setCurrentProject] = useState(null);
-  const selectSourceProject = useCallback((project) => { setCurrentProject(project); saveLastProject(project); }, []);
+  const userId = user?.id;
+  const projectAccess = resolveOrganizationProjectPlan(currentProject, organizationMemberships);
+  const organizationAccessLost = Boolean(projectAccess && !projectAccess.role
+    && !organizationMembershipsLoading && !organizationMembershipsUnavailable);
+  const [workspaceAccessNotice, setWorkspaceAccessNotice] = useState('');
+  const selectSourceProject = useCallback((project) => {
+    setWorkspaceAccessNotice('');
+    setCurrentProject(project);
+    saveLastProject(project, userId);
+  }, [userId]);
   const sourceNavigation = useTodoSourceNavigation(user?.id, selectSourceProject);
   const [accentTheme, setAccentTheme] = useState(() => loadAccentTheme());
   const [currentPath, setCurrentPath] = useState(() => getInitialAppPath());
@@ -234,9 +250,9 @@ function App() {
 
   const openProjectSelector = useCallback(() => {
     setCurrentProject(null);
-    clearLastProject();
+    clearLastProject(userId);
     navigateToPath('/');
-  }, [navigateToPath]);
+  }, [navigateToPath, userId]);
 
   const handleApplyUpdate = useCallback(async () => {
     setApplyingUpdate(true);
@@ -251,12 +267,46 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || currentProject || currentPath !== '/' || hasPendingFinanceAccess) return;
-
-    const savedProject = loadLastProject();
+    if (!userId || currentProject || currentPath !== '/' || hasPendingFinanceAccess) return;
+    const savedProject = loadLastProject(userId);
     if (!savedProject?.id) return;
-    setCurrentProject(savedProject);
-  }, [currentPath, currentProject, hasPendingFinanceAccess, user]);
+    let canceled = false;
+    const restore = async () => {
+      let next = savedProject;
+      if (isOnline) {
+        let { data, error } = await supabase.from('projects')
+          .select('id,name,user_id,organization_id').eq('id', savedProject.id).maybeSingle();
+        if (['42703', 'PGRST204'].includes(error?.code) && error.message?.includes('organization_id')) {
+          ({ data, error } = await supabase.from('projects')
+            .select('id,name,user_id').eq('id', savedProject.id).maybeSingle());
+        }
+        if (canceled || error) return;
+        if (!data) {
+          if (loadLastProject(userId)?.id === savedProject.id) clearLastProject(userId);
+          return;
+        }
+        next = { ...savedProject, organization_id: null, ...data };
+      }
+      if (next.organization_id) {
+        if (organizationMembershipsLoading || organizationMembershipsUnavailable) return;
+        if (!organizationMemberships.some(entry => entry.organizationId === next.organization_id)) {
+          clearLastProject(userId);
+          return;
+        }
+      }
+      if (!canceled) setCurrentProject(current => current || next);
+    };
+    void restore().catch(() => {});
+    return () => { canceled = true; };
+  }, [currentPath, currentProject, hasPendingFinanceAccess, organizationMemberships,
+    organizationMembershipsLoading, organizationMembershipsUnavailable, isOnline, userId]);
+
+  useEffect(() => {
+    if (organizationAccessLost) {
+      setWorkspaceAccessNotice('Your access to that organisation project has ended.');
+      openProjectSelector();
+    }
+  }, [organizationAccessLost, openProjectSelector]);
 
   useEffect(() => {
     if (planLoading || currentPath !== '/finance' || !hasPendingFinanceAccess) return;
@@ -289,9 +339,23 @@ function App() {
   }
 
   if (isPasswordRecovery || (!user && !mfaChallengeRequired && !mfaChecking)) {
+    const unconfirmedDeletion = !user && !accountDeletionNotice ? readDeletionAttemptNotice() : null;
     return (
       <>
         <OfflineBanner isOnline={isOnline} />
+        {accountDeletionNotice && (
+          <div role="status" className="border-b border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-950">
+            Your PM Workspace account was deleted.
+            {accountDeletionNotice.deviceCleanupFailed && (
+              <> Some data could not be cleared from this device. <a className="underline" href="/privacy-requests">Contact privacy support</a>{accountDeletionNotice.reference && ` with reference ${accountDeletionNotice.reference}`}.</>
+            )}
+          </div>
+        )}
+        {unconfirmedDeletion && (
+          <div role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-center text-sm text-amber-950">
+            Account deletion is unconfirmed. If you can’t sign in, <a className="underline" href="/privacy-requests">contact privacy support</a> with reference <span className="break-all">{unconfirmedDeletion.reference}</span>.
+          </div>
+        )}
         {renderLazyPage(<AuthPage />, 'Loading sign in...')}
         <CheckoutToast status={checkoutStatus} />
       </>
@@ -339,7 +403,7 @@ function App() {
     </div>
   ) : null;
 
-  if (!currentProject) {
+  if (!currentProject || organizationAccessLost) {
     const activeToolRoute = getAuthenticatedToolRoute(currentPath);
     const ActiveToolShell = activeToolRoute ? TOOL_SHELL_BY_ID[activeToolRoute.id] : null;
     const toolAccess = resolveAuthenticatedToolAccess(activeToolRoute, {
@@ -381,8 +445,7 @@ function App() {
       pageContent = renderLazyPage(
         <ProjectSelector
           onSelectProject={(project) => {
-            setCurrentProject(project);
-            saveLastProject(project);
+            selectSourceProject(project);
             navigateToPath('/');
           }}
           onOpenTrack={() => navigateToPath('/track')}
@@ -404,6 +467,7 @@ function App() {
       <>
         <OfflineBanner isOnline={isOnline} />
         {updateNotice}
+        {workspaceAccessNotice && <p role="status" className="bg-amber-50 px-4 py-2 text-center text-sm text-amber-900">{workspaceAccessNotice}</p>}
         {pageContent}
         <CheckoutToast status={checkoutStatus} />
         <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />
@@ -416,28 +480,26 @@ function App() {
       <OfflineBanner isOnline={isOnline} />
       {updateNotice}
       {renderLazyPage(
-        <MainApp
-          key={currentProject.id}
-          sourceNavigation={sourceNavigation.request}
-          onSourceNavigationHandled={sourceNavigation.clear}
-          onOpenSourceTodo={sourceNavigation.openSource}
-          project={currentProject}
-          currentUserId={user.id}
-          currentUserName={getUserDisplayName(user)}
-          accentTheme={accentTheme}
-          onAccentThemeChange={setAccentTheme}
-          isOnline={isOnline}
-          launchShortcut={currentPath === '/' ? launchShortcut : null}
-          onBackToProjects={() => {
-            setCurrentProject(null);
-            clearLastProject();
-            navigateToPath('/');
-          }}
-        />,
+        <ProjectPlanProvider project={currentProject}>
+          <MainApp
+            key={`${currentProject.id}:${projectAccess?.isReadOnly ? 'viewer' : 'editor'}`}
+            sourceNavigation={sourceNavigation.request}
+            onSourceNavigationHandled={sourceNavigation.clear}
+            onOpenSourceTodo={sourceNavigation.openSource}
+            project={currentProject}
+            currentUserId={user.id}
+            currentUserName={getUserDisplayName(user)}
+            accentTheme={accentTheme}
+            onAccentThemeChange={setAccentTheme}
+            isOnline={isOnline}
+            launchShortcut={currentPath === '/' ? launchShortcut : null}
+            onBackToProjects={openProjectSelector}
+          />
+        </ProjectPlanProvider>,
         'Loading project...'
       )}
       <CheckoutToast status={checkoutStatus} />
-      <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />
+      {!projectAccess?.isReadOnly && <TaskCompletionSessionOverlay session={taskCompletionSession} userId={user.id} />}
       {sourceNavigation.error ? <p role="alert" className="fixed bottom-4 left-4 right-4 z-[90] rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">{sourceNavigation.error}</p> : null}
     </>
   );

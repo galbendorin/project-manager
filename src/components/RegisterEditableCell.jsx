@@ -24,7 +24,7 @@ export default function RegisterEditableCell({
 }) {
   const key = keyGen(colName);
   const cellId = `${item._id}-${key}`;
-  const isEditing = editingCell === cellId;
+  const isEditing = !readOnly && editingCell === cellId;
   const value = item[key];
   const textValue = value || '...';
   const isLong = isLongTextCol(colName);
@@ -32,6 +32,7 @@ export default function RegisterEditableCell({
   const isExpanded = expandedCell === cellId;
 
   if (colName === 'Visible') {
+    if (readOnly) return <td className="px-3 py-2.5 text-center w-12">{item.public ? "Yes" : "No"}</td>;
     return (
       <td className="px-3 py-2.5 text-center w-12">
         <button

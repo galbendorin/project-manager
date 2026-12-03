@@ -247,6 +247,24 @@ export function createShoppingCreateJournal({
       // separately bind/recheck its authentication after those awaits.
       return send(record);
     },
+    clearDeletedAccountData: async () => {
+      if (!indexedDB) return;
+      const db = await open();
+      const stores = [STORE, SHOPPING_DRAFT_STORE, SHOPPING_DRAFT_BATCH_STORE]
+        .filter(name => db.objectStoreNames.contains(name));
+      return transact('readwrite', (records, watch) => {
+        for (const store of Object.values(records)) {
+          const request = store.openKeyCursor();
+          watch(request, cursor => {
+            if (!cursor) return;
+            if (Array.isArray(cursor.primaryKey) && cursor.primaryKey[0] === userId) {
+              store.delete(cursor.primaryKey);
+            }
+            cursor.continue();
+          });
+        }
+      }, stores);
+    },
     close: () => {
       inactive = true;
       cancelOpen?.();
@@ -266,4 +284,11 @@ export function createShoppingCreateJournal({
   };
   if (includeDrafts) journal.drafts = draftRepository;
   return journal;
+}
+
+// This deletion-only capability runs after the signed-in writer has been
+// revoked. It can clean an old owner's keys without opening a new owner scope.
+export async function clearDeletedAccountShoppingJournal(userId) {
+  const journal = createShoppingCreateJournal({ userId, getCurrentUserId: () => userId });
+  try { await journal.clearDeletedAccountData(); } finally { journal.close(); }
 }

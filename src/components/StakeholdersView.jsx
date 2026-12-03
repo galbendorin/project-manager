@@ -10,7 +10,7 @@ const SUB_VIEWS = [
   { key: 'commsplan', label: 'Communication Plan' }
 ];
 
-const StakeholdersView = ({ registers, isExternalView, onUpdateItem, onDeleteItem, onTogglePublic, onSubViewChange }) => {
+const StakeholdersView = ({ registers, readOnly = false, isExternalView, onUpdateItem, onDeleteItem, onTogglePublic, onSubViewChange }) => {
   const [activeView, setActiveView] = useState('stakeholders');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingCell, setEditingCell] = useState(null);
@@ -60,6 +60,7 @@ const StakeholdersView = ({ registers, isExternalView, onUpdateItem, onDeleteIte
 
         <div className="min-h-0 flex-1">
           <MobileRegisterList
+            readOnly={readOnly}
             schema={schema}
             items={items}
             isExternalView={isExternalView}
@@ -79,15 +80,15 @@ const StakeholdersView = ({ registers, isExternalView, onUpdateItem, onDeleteIte
   const EditableCell = ({ item, colName }) => {
     const key = keyGen(colName);
     const cellId = `${item._id}-${key}`;
-    const isEditing = editingCell === cellId;
+    const isEditing = !readOnly && editingCell === cellId;
     const value = item[key];
     const textValue = value || '...';
 
     if (colName === "Visible") return (
       <td className="px-3 py-2.5 text-center w-12">
-        <button onClick={() => onTogglePublic(activeView, item._id)} className="hover:text-indigo-600">
+        {readOnly ? (item.public ? "Yes" : "No") : <button onClick={() => onTogglePublic(activeView, item._id)} className="hover:text-indigo-600">
           {item.public ? <IconEyeOpen /> : <IconEyeClosed />}
-        </button>
+        </button>}
       </td>
     );
     if (colName === "Number") return <td className="px-3 py-2.5 font-mono text-slate-300 font-bold w-16 text-center">{textValue}</td>;
@@ -102,7 +103,7 @@ const StakeholdersView = ({ registers, isExternalView, onUpdateItem, onDeleteIte
     );
 
     return (
-      <td className="px-3 py-2.5 cursor-pointer hover:bg-indigo-50/50 transition-colors" onClick={() => setEditingCell(cellId)}>
+      <td className="px-3 py-2.5 cursor-pointer hover:bg-indigo-50/50 transition-colors" onClick={readOnly ? undefined : () => setEditingCell(cellId)}>
         <span className="text-[11px] text-slate-600 line-clamp-2">{textValue}</span>
       </td>
     );
@@ -141,7 +142,7 @@ const StakeholdersView = ({ registers, isExternalView, onUpdateItem, onDeleteIte
               <tr key={item._id} className={`border-b border-slate-100 hover:bg-indigo-50/30 transition-colors ${idx % 2 !== 0 ? 'bg-slate-50/40' : ''}`}>
                 {cols.map(col => <EditableCell key={col} item={item} colName={col} />)}
                 <td className="px-3 py-2.5 text-center">
-                  <button onClick={() => onDeleteItem(activeView, item._id)} className="text-slate-300 hover:text-rose-500 transition-colors"><IconTrash /></button>
+                  {!readOnly && <button onClick={() => onDeleteItem(activeView, item._id)} className="text-slate-300 hover:text-rose-500 transition-colors"><IconTrash /></button>}
                 </td>
               </tr>
             ))}

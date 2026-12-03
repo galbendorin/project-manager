@@ -7,10 +7,10 @@ import {
 
 // ── Trial Banner (shown at top of app during trial / after expiry) ───
 export const TrialBanner = ({ onUpgrade }) => {
-  const { isTrialActive, isTrialExpired, trialDaysLeft, isStarter } = usePlan();
+  const { isTrialActive, isTrialExpired, trialDaysLeft, isStarter, organization } = usePlan();
   const [dismissed, setDismissed] = useState(false);
 
-  if (dismissed) return null;
+  if (dismissed || organization) return null;
 
   // Trial expired → now on Starter
   if (isTrialExpired || (isStarter && !isTrialActive)) {
@@ -244,9 +244,15 @@ export const PlanBadge = () => {
 
 // ── Read-Only Banner (shown when downgraded user has too many projects) ──
 export const ReadOnlyBanner = ({ onUpgrade }) => {
-  const { isReadOnly, limits } = usePlan();
+  const { isReadOnly, limits, organization } = usePlan();
 
   if (!isReadOnly) return null;
+
+  if (organization) {
+    return <p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-center text-sm text-amber-900">
+      {organization.role === 'viewer' ? 'You have view-only access to this project.' : 'Organisation edit access is unavailable.'}
+    </p>;
+  }
 
   return (
     <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200 text-amber-800 px-4 py-2.5 text-center text-sm font-medium flex items-center justify-center gap-3">

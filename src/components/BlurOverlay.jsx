@@ -11,10 +11,17 @@ import { usePlan } from '../contexts/PlanContext';
  *   </BlurOverlay>
  */
 const BlurOverlay = ({ tabId, children, onUpgrade }) => {
-  const { hasTabAccess } = usePlan();
+  const { hasTabAccess, organization } = usePlan();
 
   if (hasTabAccess(tabId)) {
     return children;
+  }
+
+  if (organization) {
+    return <section className="mx-auto max-w-md p-6 text-center" aria-label="Workspace plan">
+      <h3 className="font-semibold text-slate-800">This view is unavailable on the organisation plan</h3>
+      <p className="mt-2 text-sm text-slate-600">Contact a workspace owner or admin about access.</p>
+    </section>;
   }
 
   return (

@@ -68,6 +68,8 @@ async function fixture(t, { offline = false, enabled = true, flag = { value: ena
     loadCachedOfflineUser: () => cachedUser, saveCachedOfflineUser: user => { cachedUser = user; },
     clearCachedOfflineUser: userId => { if (cachedUser?.id === userId) cachedUser = null; },
     clearAiSettings() {}, clearOfflineDataForUser: () => delayCleanup ? cleanup.promise : Promise.resolve(),
+    clearDeletedAuthSession: () => true, publishAccountDeletion() {},
+    clearDeletedAccountShoppingJournal: async () => {},
   });
   const render = () => { cursor = 0; const result = renderProvider({ children: null }); effects.splice(0).forEach(effect => effect()); return result; };
   const close = () => { if (mounted) { mounted = false; slots.forEach(slot => slot.cleanup?.()); } };
@@ -249,6 +251,24 @@ test('an MFA lookup from the former account cannot publish it after replacement 
   await tick();
   assert.equal(f.render().user.id, 'b');
   assert.equal(f.render().shoppingDraftScope, replacement);
+});
+
+test('account deletion clears the pending MFA challenge and cannot restore the deleted account', async t => {
+  const reply = deferred();
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: () => reply.promise } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, 'deleted-token');
+  await tick();
+  assert.equal(f.render().mfaChecking, true);
+  f.render().finishAccountDeletion('a', 'fixture-reference');
+  reply.resolve(assurance('aal2'));
+  f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'deleted-elevated-token');
+  await tick();
+  assert.equal(f.render().mfaChecking, false);
+  assert.equal(f.render().mfaChallengeRequired, false);
+  assert.equal(f.render().user, null);
+  assert.equal(f.render().shoppingDraftScope, null);
+  assert.equal(f.render().accountDeletionNotice.reference, 'fixture-reference');
 });
 
 test('an unavailable check keeps online workspace closed and explicit retry can recover', async t => {

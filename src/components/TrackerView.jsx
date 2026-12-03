@@ -70,6 +70,7 @@ const STATUS_COLORS = {
 };
 
 const TrackerView = ({
+  readOnly = false,
   trackerItems,
   tasks,
   onUpdateItem,
@@ -143,6 +144,7 @@ const TrackerView = ({
   if (isMobile) {
     return (
       <MobileTrackerView
+        readOnly={readOnly}
         focusItemId={focusItemId}
         onFocusItemHandled={onFocusItemHandled}
         trackerItems={trackerItems}
@@ -203,7 +205,7 @@ const TrackerView = ({
   const EditableCell = ({ item, col }) => {
     if (item.projectPlanLink && col.key === 'status') return <td className="px-4 py-3"><button type="button" className="text-indigo-600" onClick={() => onNavigateToSchedule?.(item.taskId)}>{item.status} · Plan</button></td>;
     const cellId = `${item._id}-${col.key}`;
-    const isEditing = editingCell === cellId;
+    const isEditing = !readOnly && editingCell === cellId;
     const value = item[col.key] || '';
 
     // Non-editable: Task Name (link to Project Plan) — unless it's a manual item
@@ -231,11 +233,11 @@ const TrackerView = ({
 
         return (
           <td
-            className={`px-4 py-3 ${hasLongName ? 'cell-with-tooltip' : ''} ${isManual ? 'editable cursor-pointer' : ''}`}
-            onClick={isManual ? () => setEditingCell(cellId) : undefined}
+            className={`px-4 py-3 ${hasLongName ? 'cell-with-tooltip' : ''} ${isManual && !readOnly ? 'editable cursor-pointer' : ''}`}
+            onClick={isManual && !readOnly ? () => setEditingCell(cellId) : undefined}
           >
             <div className="flex items-start gap-2">
-              <button
+              {!readOnly && <button
                 type="button"
                 draggable={!!onReorderItems}
                 onDragStart={(event) => handleDragStart(event, item._id)}
@@ -245,7 +247,7 @@ const TrackerView = ({
                 title="Drag to reorder"
               >
                 ⋮⋮
-              </button>
+              </button>}
 
               <div className="min-w-0 flex-1">
                 {isManual ? (
@@ -312,7 +314,7 @@ const TrackerView = ({
       return (
         <td
           className="px-4 py-3 editable text-center cursor-pointer"
-          onClick={() => setEditingCell(cellId)}
+          onClick={readOnly ? undefined : () => setEditingCell(cellId)}
         >
           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${colors.bg} ${colors.text}`}>
             <span className={`w-1.5 h-1.5 rounded-full ${colors.dot}`} />
@@ -345,7 +347,7 @@ const TrackerView = ({
       return (
         <td
           className="px-4 py-3 editable cursor-pointer"
-          onClick={() => setEditingCell(cellId)}
+          onClick={readOnly ? undefined : () => setEditingCell(cellId)}
         >
           <span className={`text-[11px] font-semibold ${statusColor}`}>
             {value || 'Not Started'}
@@ -385,7 +387,7 @@ const TrackerView = ({
         <td
           ref={cellRef}
           className={`px-3 py-2.5 ${col.editable ? 'editable cursor-pointer' : ''} text-[12px] text-slate-600 relative`}
-          onClick={() => col.editable && setEditingCell(cellId)}
+          onClick={readOnly ? undefined : () => col.editable && setEditingCell(cellId)}
         >
           <div className="flex items-start gap-1.5">
             <div 
@@ -422,7 +424,7 @@ const TrackerView = ({
     return (
       <td
         className={`px-4 py-3 ${col.editable ? 'editable cursor-pointer' : ''} text-[12.5px] text-slate-600`}
-        onClick={() => col.editable && setEditingCell(cellId)}
+        onClick={readOnly ? undefined : () => col.editable && setEditingCell(cellId)}
       >
         {value || <span className="text-slate-300">...</span>}
       </td>
@@ -463,13 +465,13 @@ const TrackerView = ({
               Project Master Tracker
             </h2>
             <div className="flex items-center gap-3">
-              <button
+              {!readOnly && <button
                 onClick={() => onAddManualItem && onAddManualItem()}
                 className="bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium py-1.5 px-3 rounded-md transition-all flex items-center gap-1.5"
               >
                 <span className="text-[13px] leading-none">+</span>
                 Add Item
-              </button>
+              </button>}
               <select
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
@@ -522,8 +524,8 @@ const TrackerView = ({
                     ref={(row) => { if (row) rowRefs.current.set(item._id, row); else rowRefs.current.delete(item._id); }}
                     className="border-b border-slate-100 hover:bg-slate-50 transition-all group"
                     style={item.rowColor ? { backgroundColor: getRowColorBackground(item.rowColor) } : undefined}
-                    onDragOver={(event) => handleDragOver(event, item._id)}
-                    onDrop={(event) => handleDrop(event, item._id)}
+                    onDragOver={readOnly ? undefined : (event) => handleDragOver(event, item._id)}
+                    onDrop={readOnly ? undefined : (event) => handleDrop(event, item._id)}
                   >
                     {TRACKER_COLS.map(col => (
                       <EditableCell key={col.key} item={item} col={col} />
@@ -534,7 +536,7 @@ const TrackerView = ({
                         ? { boxShadow: 'inset 0 2px 0 #4f46e5' }
                         : undefined}
                     >
-                      <div className="flex items-center justify-center gap-2 opacity-75 transition-all group-hover:opacity-100">
+                      {!readOnly && <div className="flex items-center justify-center gap-2 opacity-75 transition-all group-hover:opacity-100">
                         {!item.taskId && onMoveToPlan ? <button type="button" disabled={['Completed', 'Cancelled'].includes(item.status)} onClick={() => onMoveToPlan(item)} className="min-h-11 rounded-lg border px-2 text-xs font-semibold text-indigo-600 disabled:opacity-40">Move to Plan</button> : null}
                         {item.projectPlanLink && onReturnFromPlan ? <button type="button" onClick={() => onReturnFromPlan(item)} className="min-h-11 rounded-lg border px-2 text-xs">Return to source</button> : null}
                         <button
@@ -566,7 +568,7 @@ const TrackerView = ({
                         >
                           <IconTrash />
                         </button>
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                     );

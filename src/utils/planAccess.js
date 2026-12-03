@@ -165,6 +165,29 @@ export const resolveRealPlan = ({ profile, now = new Date() }) => {
 export const getPlanLimits = (plan) => PLAN_LIMITS[plan] || PLAN_LIMITS.starter;
 
 /**
+ * Resolve a project against its own organisation and the current account's
+ * membership. A personal project continues to use the account plan.
+ * @param {{organization_id?: string | null} | null} project
+ * @param {Array<{organizationId: string, role: string, organization: {plan: string, seat_limit: number}}>} [memberships]
+ */
+export function resolveOrganizationProjectPlan(project, memberships = []) {
+  if (!project?.organization_id) return null;
+  const membership = memberships.find(entry => entry.organizationId === project.organization_id);
+  const candidate = membership?.organization.plan;
+  /** @type {PlanKey} */
+  const plan = candidate === 'pro' || candidate === 'team' ? candidate : 'starter';
+  const role = membership?.role ?? null;
+  return {
+    organizationId: project.organization_id,
+    plan,
+    role,
+    isReadOnly: role !== 'owner' && role !== 'admin' && role !== 'member',
+    limits: getPlanLimits(plan),
+    seatLimit: membership?.organization.seat_limit ?? null,
+  };
+}
+
+/**
  * @param {string} userId
  * @param {Date} [now]
  */

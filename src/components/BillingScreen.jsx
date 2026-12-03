@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import AuthenticatedFooter from './AuthenticatedFooter';
+import AccountDeletionPanel from './AccountDeletionPanel';
 import { usePlan } from '../contexts/PlanContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -19,7 +20,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
   const isOnline = useOnlineStatus();
   const { user } = useAuth();
   const userId = user?.id;
-  const { userProfile, effectivePlan, isAdmin } = usePlan();
+  const { userProfile, effectivePlan, isAdmin } = usePlan('personal');
 
   useEffect(() => () => {
     exportRequest.current?.abort();
@@ -315,6 +316,8 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
               {exportState.message}
             </p>
           )}
+          {userId && <AccountDeletionPanel key={userId} isOnline={isOnline} onDownload={handleAccountExport}
+            downloadPending={exportState.status === 'loading'} />}
         </section>
 
         <section className="mx-5 mb-6 border-t border-slate-200 pt-5 sm:mx-8" aria-labelledby="account-security-heading">

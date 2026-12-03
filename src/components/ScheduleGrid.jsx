@@ -52,9 +52,10 @@ const getDependencyTooltip = (task, taskMap) => {
 // ── Memoized EditableCell ────────────────────────────────────────────
 
 const EditableCell = React.memo(({
-  task, field, children, className = "", disabled = false,
+  task, field, children, className = "", disabled: fieldDisabled = false, readOnly = false,
   editingCell, setEditingCell, onCellEdit
 }) => {
+  const disabled = fieldDisabled || readOnly;
   const cellKey = `${task.id}-${field}`;
   const isEditing = editingCell === cellKey && !disabled;
   const handleClick = () => { if (!disabled) setEditingCell(cellKey); };
@@ -109,7 +110,7 @@ const TaskRow = React.memo(({
   onToggleCollapse, onUpdateTask, onDeleteTask, onModifyHierarchy,
   onToggleTrack, onInsertTask, onSendToTracker, onSendToActionLog, onSendToRiskLog,
   onRemoveFromActionLog, onRemoveFromRiskLog, onRemoveFromTracker, isInTracker, getRiskLinkState,
-  onDragStart, onDragEnd, onDragOver, onDrop,
+  readOnly, onDragStart, onDragEnd, onDragOver, onDrop,
   onCellEdit, setEditingCell, setColorPickerOpen, onOpenDepsEditor,
   dependencyTitle
 }) => {
@@ -138,7 +139,7 @@ const TaskRow = React.memo(({
     return isEven ? '#ffffff' : '#fcfbf8';
   };
 
-  const ecProps = { editingCell, setEditingCell, onCellEdit };
+  const ecProps = { readOnly, editingCell, setEditingCell, onCellEdit };
 
   return (
     <tr
@@ -146,11 +147,11 @@ const TaskRow = React.memo(({
       data-plan-task-id={task.id}
       tabIndex={-1}
       className="group"
-      draggable
-      onDragStart={(e) => onDragStart(e, origIdx)}
+      draggable={!readOnly}
+      onDragStart={readOnly ? undefined : (e) => onDragStart(e, origIdx)}
       onDragEnd={onDragEnd}
-      onDragOver={(e) => onDragOver(e, origIdx)}
-      onDrop={(e) => onDrop(e, origIdx)}
+      onDragOver={readOnly ? undefined : (e) => onDragOver(e, origIdx)}
+      onDrop={readOnly ? undefined : (e) => onDrop(e, origIdx)}
       style={{
         height: `${ROW_HEIGHT}px`,
         background: getRowColor(),
@@ -159,7 +160,7 @@ const TaskRow = React.memo(({
         opacity: isDragging ? 0.5 : 1
       }}
     >
-      <td style={{ textAlign: 'center', cursor: 'grab', padding: '0 2px', userSelect: 'none' }} className="text-slate-300 hover:text-violet-500 text-[11px]" title="Drag to reorder">⠿</td>
+      <td style={{ textAlign: 'center', cursor: 'grab', padding: '0 2px', userSelect: 'none' }} className="text-slate-300 hover:text-violet-500 text-[11px]" title={readOnly ? undefined : "Drag to reorder"}>{!readOnly && "⠿"}</td>
 
       <td className="text-center text-slate-400 font-mono text-[11px]">{task.id}</td>
 
@@ -197,8 +198,8 @@ const TaskRow = React.memo(({
 
       <td
         className="text-center text-[10px] text-slate-600 cursor-pointer hover:bg-indigo-50 px-2"
-        onClick={() => !isParentRow && onOpenDepsEditor(task)}
-        title={`${dependencyTitle}\nClick to edit dependencies`}
+        onClick={readOnly ? undefined : () => !isParentRow && onOpenDepsEditor(task)}
+        title={readOnly ? dependencyTitle : `${dependencyTitle}\nClick to edit dependencies`}
         colSpan={2}
       >
         {formatDependencies(task)}
@@ -227,11 +228,11 @@ const TaskRow = React.memo(({
       </EditableCell>
 
       <td className="text-center">
-        <input type="checkbox" checked={task.tracked || false} disabled={Boolean(task.originRef)} title={task.originRef ? 'Linked to its original source' : undefined} onChange={(e) => onToggleTrack(task.id, e.target.checked)} className="accent-indigo-600 cursor-pointer w-3.5 h-3.5" />
+        <input type="checkbox" checked={task.tracked || false} disabled={readOnly || Boolean(task.originRef)} title={task.originRef ? 'Linked to its original source' : undefined} onChange={(e) => onToggleTrack(task.id, e.target.checked)} className="accent-indigo-600 cursor-pointer w-3.5 h-3.5" />
       </td>
 
       <td className="text-center">
-        <div className="flex justify-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+        {!readOnly && <div className="flex justify-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
           <button onClick={() => onModifyHierarchy(task.id, -1)} className="p-0.5 text-slate-400 hover:text-indigo-600 text-[11px]" title="Outdent">←</button>
           <button onClick={() => onModifyHierarchy(task.id, 1)} className="p-0.5 text-slate-400 hover:text-indigo-600 text-[11px]" title="Indent">→</button>
           <button onClick={() => onInsertTask(task.id)} className="p-0.5 text-slate-400 hover:text-emerald-600 text-[11px]" title="Insert">+</button>
@@ -240,14 +241,14 @@ const TaskRow = React.memo(({
               <button
                 onClick={() => onRemoveFromTracker && onRemoveFromTracker(task.id)}
                 className="px-1.5 py-0.5 text-[9px] font-semibold border rounded text-violet-700 border-violet-200 bg-violet-50 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200"
-                disabled={Boolean(task.originRef)}
+                disabled={readOnly || Boolean(task.originRef)}
                 title={task.originRef ? 'Return to its original source to remove this link' : 'Remove from Master Tracker'}
               >
                 MT✓
               </button>
             ) : (
               <button
-                disabled={Boolean(task.originRef)}
+                disabled={readOnly || Boolean(task.originRef)}
                 onClick={() => onSendToTracker(task.id)}
                 className="px-1.5 py-0.5 text-[9px] font-semibold border rounded text-slate-500 border-slate-200 hover:text-violet-600 hover:border-violet-300 hover:bg-violet-50"
                 title={task.originRef ? 'This task already has a retained source' : 'Send to Master Tracker'}
@@ -260,14 +261,14 @@ const TaskRow = React.memo(({
             <button
               onClick={() => onRemoveFromActionLog && onRemoveFromActionLog(task.id)}
               className="px-1.5 py-0.5 text-[9px] font-semibold border rounded text-emerald-700 border-emerald-200 bg-emerald-50 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200"
-              disabled={Boolean(task.originRef)}
+              disabled={readOnly || Boolean(task.originRef)}
               title={task.originRef ? 'Linked to its original source' : 'Remove from Action Log'}
             >
               AL✓
             </button>
           ) : (
             <button
-              disabled={Boolean(task.originRef)}
+              disabled={readOnly || Boolean(task.originRef)}
               onClick={() => onSendToActionLog && onSendToActionLog(task.id)}
               className="px-1.5 py-0.5 text-[9px] font-semibold border rounded text-slate-500 border-slate-200 hover:text-emerald-600 hover:border-emerald-300 hover:bg-emerald-50"
               title={task.originRef ? 'This task already has a retained source' : 'Send to Action Log'}
@@ -355,13 +356,13 @@ const TaskRow = React.memo(({
             </div>
           )}
           <button onClick={() => onDeleteTask(task.id)} className="p-0.5 text-slate-400 hover:text-rose-500 text-[11px]" title="Delete">×</button>
-        </div>
+        </div>}
       </td>
     </tr>
   );
 }, (prev, next) => {
   // Custom comparison — only re-render if this row's data or state changed
-  if (prev.task !== next.task) return false;
+  if (prev.readOnly !== next.readOnly || prev.task !== next.task) return false;
   if (prev.absoluteRowIdx !== next.absoluteRowIdx) return false;
   if (prev.isCollapsed !== next.isCollapsed) return false;
   if (prev.isCritical !== next.isCritical) return false;
@@ -390,6 +391,7 @@ TaskRow.displayName = 'TaskRow';
 // ── Main ScheduleGrid Component ──────────────────────────────────────
 
 const ScheduleGrid = ({
+  readOnly = false,
   focusTaskId,
   onFocusTaskHandled,
   allTasks,
@@ -802,6 +804,7 @@ const ScheduleGrid = ({
               const origIdx = task._originalIndex;
               return (
                 <TaskRow
+                  readOnly={readOnly}
                   key={task.id}
                   task={task}
                   absoluteRowIdx={startIndex + idx}
@@ -854,7 +857,7 @@ const ScheduleGrid = ({
         </table>
       </div>
 
-      {dependenciesEditorOpen && (
+      {!readOnly && dependenciesEditorOpen && (
         <div
           className="fixed inset-0 bg-black bg-opacity-30 flex items-center justify-center z-[9999]"
           onClick={() => setDependenciesEditorOpen(null)}

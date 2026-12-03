@@ -43,7 +43,8 @@ const Navigation = ({ activeTab, onTabChange }) => {
   const [isCompact, setIsCompact] = useState(false);
   const [isPhone, setIsPhone] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const { hasTabAccess } = usePlan();
+  const { hasTabAccess, organization } = usePlan();
+  const lockedTabDescription = organization ? 'Unavailable on the organisation plan' : 'Pro feature';
 
   const compactPrimaryTabs = useMemo(
     () => TABS.filter((tab) => tab.compactPrimary),
@@ -152,7 +153,7 @@ const Navigation = ({ activeTab, onTabChange }) => {
         data-active={isActive ? 'true' : undefined}
         onClick={measuring ? undefined : () => handleTabSelect(tab.id)}
         className={classNames}
-        title={!unlocked ? `${tab.label} — Pro feature` : tab.label}
+        title={unlocked ? tab.label : `${tab.label} — ${lockedTabDescription}`}
         tabIndex={measuring ? -1 : undefined}
       >
         <span className="nav-tab__label">{tab.label}</span>
@@ -163,7 +164,7 @@ const Navigation = ({ activeTab, onTabChange }) => {
         )}
       </button>
     );
-  }, [activeTab, handleTabSelect, hasTabAccess]);
+  }, [activeTab, handleTabSelect, hasTabAccess, lockedTabDescription]);
 
   const moreButtonClasses = [
     'nav-tab',
@@ -184,7 +185,7 @@ const Navigation = ({ activeTab, onTabChange }) => {
             role="menuitem"
             onClick={() => handleTabSelect(tab.id)}
             className={`nav-more-menu__item ${isActive ? 'active' : ''}`}
-            title={!unlocked ? `${tab.label} — Pro feature` : tab.label}
+            title={unlocked ? tab.label : `${tab.label} — ${lockedTabDescription}`}
           >
             <span>{tab.label}</span>
             {!unlocked && (
@@ -235,7 +236,7 @@ const Navigation = ({ activeTab, onTabChange }) => {
                     type="button"
                     onClick={() => handleTabSelect(tab.id)}
                     className={`nav-sheet__item ${isActive ? 'active' : ''}`}
-                    title={!unlocked ? `${tab.label} — Pro feature` : tab.label}
+                    title={unlocked ? tab.label : `${tab.label} — ${lockedTabDescription}`}
                   >
                     <span>{tab.label}</span>
                     {!unlocked && (

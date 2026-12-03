@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export default function TaskProjectAssignment({ todo, projects = [], canEdit, onUpdateTodo }) {
+export default function TaskProjectAssignment({ todo, projects = [], allowUnassigned = true, canEdit, onUpdateTodo }) {
   const savedProject = todo.projectId || 'other';
   const [selection, setSelection] = useState(savedProject);
   const [saving, setSaving] = useState(false);
@@ -15,12 +15,14 @@ export default function TaskProjectAssignment({ todo, projects = [], canEdit, on
   const lifecycle = useRef({ active: true });
   useEffect(() => { const session = lifecycle.current = { active: true }; return () => { session.active = false; }; }, []);
   useEffect(() => { if (!dirty.current) setSelection(savedProject); }, [savedProject]);
-  const editable = canEdit && !todo.isDerived && !todo.planLink && !todo.meta?.projectPlanLink && todo.status !== 'Done';
-  const changed = selection !== savedProject;
-  const options = projects.filter((project) => project.id && project.name?.trim().toLowerCase() !== 'shopping list');
+  const options = projects.filter(project => project.id && project.name?.trim().toLowerCase() !== 'shopping list');
+  const editable = canEdit && !todo.isDerived && !todo.planLink && !todo.meta?.projectPlanLink && todo.status !== 'Done'
+    && ((allowUnassigned && savedProject !== 'other') || options.some(project => project.id !== savedProject));
+  const validSelection = selection === 'other' ? allowUnassigned : options.some(project => project.id === selection);
+  const chosenProject = validSelection ? selection : savedProject;
+  const changed = chosenProject !== savedProject;
   const save = async (event) => {
-    if (busy.current || !editable || !onUpdateTodo || selection === savedProject) return;
-    if (selection !== 'other' && !options.some((project) => project.id === selection)) return;
+    if (busy.current || !editable || !onUpdateTodo || !changed || !validSelection) return;
     const restoreFocus = event?.detail === 0 && typeof document !== 'undefined' && Boolean(saveButton.current) && document.activeElement === saveButton.current;
     const session = lifecycle.current;
     const projectId = selection === 'other' ? null : selection;
@@ -44,13 +46,13 @@ export default function TaskProjectAssignment({ todo, projects = [], canEdit, on
   };
   return <div className="task-project-assignment">
     <label className="block text-sm font-semibold text-slate-700"><span className="task-project-label">Project</span>
-      {editable ? <select ref={selectionInput} aria-label="Task project" value={selection} disabled={saving} onChange={(event) => { dirty.current = true; setSelection(event.target.value); setMessage(''); setFailed(false); }} className="mt-2 min-h-[44px] w-full min-w-0 rounded-lg border bg-white px-3 text-sm font-normal">
-        <option value="other">Other / no project</option>
+      {editable ? <select ref={selectionInput} aria-label="Task project" value={chosenProject} disabled={saving} onChange={(event) => { dirty.current = true; setSelection(event.target.value); setMessage(''); setFailed(false); }} className="mt-2 min-h-[44px] w-full min-w-0 rounded-lg border bg-white px-3 text-sm font-normal">
+        {allowUnassigned ? <option value="other">Other / no project</option> : null}
         {options.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
       </select> : <span className="mt-2 block text-sm font-normal">{todo.projectName || options.find((project) => project.id === todo.projectId)?.name || 'Other / no project'}</span>}
     </label>
     {editable ? <>
-      {selection !== 'other' && changed ? <p className="mt-2 text-xs text-slate-500">Project collaborators will be able to access this task and its checklists.</p> : null}
+      {chosenProject !== 'other' && changed ? <p className="mt-2 text-xs text-slate-500">Project collaborators will be able to access this task and its checklists.</p> : null}
       {changed || saving || failed ? <div className="task-project-edit-actions"><button ref={saveButton} type="button" disabled={saving || !changed || !onUpdateTodo} onClick={save} className="task-editor-save">{saving ? 'Saving project…' : 'Save project'}</button></div> : null}
     </> : null}
     {message ? <p role={failed ? 'alert' : 'status'} className="mt-2 text-sm text-slate-600">{message}</p> : null}
