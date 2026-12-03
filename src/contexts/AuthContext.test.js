@@ -20,13 +20,13 @@ const value = { text: 'Private grocery', items: [{ title: 'Private grocery', ope
 // Execute the actual AuthProvider and bootstrap; replace only JSX rendering
 // with its context value. Slot/effect scheduling lets tests emit several auth
 // events before React's next render, and hold sign-out/cleanup completions.
-async function fixture(t, { offline = false, enabled = true, flag = { value: enabled ? 'true' : 'false' }, cached = null, mfa = {} } = {}) {
+async function fixture(t, { offline = false, enabled = true, flag = { value: enabled ? 'true' : 'false' }, cached = null, mfa = {}, initialHash = '' } = {}) {
   const slots = [], effects = []; let cursor = 0, listener, mounted = true, cachedUser = cached;
   const initial = deferred(), signOut = deferred(), cleanup = deferred(), journals = [];
   const indexedDB = new IDBFactory(); let delayCleanup = false;
   const navigator = { onLine: !offline };
   const window = Object.assign(new EventTarget(), {
-    location: { search: '', hash: '', href: 'https://pmworkspace.example/' }, history: { replaceState() {} },
+    location: { search: '', hash: initialHash, href: 'https://pmworkspace.example/' + initialHash }, history: { replaceState() {} },
   });
   const same = (a, b) => a && b && a.length === b.length && a.every((item, index) => Object.is(item, b[index]));
   const hooks = {
@@ -75,6 +75,7 @@ async function fixture(t, { offline = false, enabled = true, flag = { value: ena
   const close = () => { if (mounted) { mounted = false; slots.forEach(slot => slot.cleanup?.()); } };
   t.after(close);
   return { render, close, journals, initial, signOut, cleanup, auth,
+    clearHash: () => { window.location.hash = ''; },
     emit: (event, user = null, accessToken) => listener(event, user ? { user, access_token: accessToken } : null),
     setOnline: value => { navigator.onLine = value; window.dispatchEvent(new Event(value ? 'online' : 'offline')); },
     holdCleanup: () => { delayCleanup = true; },
@@ -318,22 +319,69 @@ test('an unverified new identity never replaces a different cached owner when go
   assert.equal(f.render().shoppingDraftScope, null);
 });
 
-test('password recovery is usable before MFA and normal navigation rechecks when recovery closes', async t => {
-  let checks = 0;
-  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel:async () => { checks++; return assurance('aal1','aal2'); } } });
+test('password recovery for a protected account verifies MFA before allowing reset without opening workspace', async t => {
+  const tokens = [];
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async token => {
+    tokens.push(token);
+    return token === 'recovery-token' ? assurance('aal1', 'aal2') : assurance('aal2');
+  } } });
   f.render();
   f.emit('PASSWORD_RECOVERY', protectedUser, 'recovery-token');
+  assert.equal(f.render().isPasswordRecovery, true);
+  assert.equal(f.render().mfaChecking, true);
+  assert.equal(f.render().recoveryUser, null);
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+  assert.equal(f.render().shoppingDraftScope, null);
+
+  f.auth.mfa.challenge = async () => ({ data: { id: 'challenge-a' } });
+  f.auth.mfa.verify = async () => {
+    f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'elevated-recovery-token');
+    return { data: { user: protectedUser, access_token: 'elevated-recovery-token' } };
+  };
+  await f.render().completeMfaChallenge(factor.id, '001234');
+  await tick();
+  const recovery = f.render();
+  assert.equal(recovery.mfaChallengeRequired, false);
+  assert.equal(recovery.isPasswordRecovery, true);
+  assert.equal(recovery.recoveryUser.id, 'a');
+  assert.equal(recovery.user, null);
+  assert.equal(recovery.shoppingDraftScope, null);
+  assert.deepEqual(tokens, ['recovery-token', 'elevated-recovery-token']);
+
+  const finish = recovery.clearPasswordRecovery({ signOutSession: true });
+  f.emit('SIGNED_OUT');
+  f.signOut.resolve({ error: null });
+  await finish;
+  assert.equal(f.render().isPasswordRecovery, false);
+  assert.equal(f.render().user, null);
+});
+
+test('password recovery without a verified factor proceeds immediately', async t => {
+  let checks = 0;
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async () => { checks++; return assurance('aal1'); } } });
+  f.render();
+  f.emit('PASSWORD_RECOVERY', { id: 'a' }, 'recovery-token');
+  const recovery = f.render();
+  assert.equal(recovery.isPasswordRecovery, true);
+  assert.equal(recovery.recoveryUser.id, 'a');
+  assert.equal(recovery.user, null);
+  assert.equal(recovery.shoppingDraftScope, null);
+  assert.equal(recovery.mfaChecking, false);
+  await tick();
+  assert.equal(checks, 0);
+});
+
+test('bootstrap keeps recovery active when the SDK consumed the link hash', async t => {
+  const f = await fixture(t, { initialHash: '#type=recovery' });
+  f.render();
+  f.clearHash();
+  f.initial.resolve({ data: { session: { user: { id: 'a' }, access_token: 'recovery-token' } } });
+  await tick();
   assert.equal(f.render().isPasswordRecovery, true);
   assert.equal(f.render().recoveryUser.id, 'a');
   assert.equal(f.render().user, null);
   assert.equal(f.render().shoppingDraftScope, null);
-  assert.equal(checks, 0);
-  await f.render().clearPasswordRecovery();
-  assert.equal(f.render().user, null);
-  await tick();
-  assert.equal(f.render().isPasswordRecovery, false);
-  assert.equal(f.render().mfaChallengeRequired, true);
-  assert.equal(checks, 1);
 });
 
 test('routine refresh of an accepted AAL2 session keeps workspace authority', async t => {

@@ -6,7 +6,7 @@ import AuthenticatedFooter from './AuthenticatedFooter';
 import PmWorkspaceLogo from './PmWorkspaceLogo';
 import TotpCodeInput from './TotpCodeInput';
 
-export default function MfaChallengeScreen({ isOnline }) {
+export default function MfaChallengeScreen({ isOnline, isPasswordRecovery = false }) {
   const {
     mfaChecking, mfaFactors, mfaUnavailable, completeMfaChallenge, refreshMfaState, signOut,
   } = useAuth();
@@ -39,7 +39,9 @@ export default function MfaChallengeScreen({ isOnline }) {
       <div className="grid flex-1 place-items-center px-4 py-8">
         <section aria-labelledby="mfa-heading" className="w-full min-w-0 max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
           <PmWorkspaceLogo size="sm" />
-          <h1 id="mfa-heading" className="mt-5 text-xl font-bold text-slate-950 sm:text-2xl">Verify your sign-in</h1>
+          <h1 id="mfa-heading" className="mt-5 text-xl font-bold text-slate-950 sm:text-2xl">
+            {isPasswordRecovery ? 'Verify to reset your password' : 'Verify your sign-in'}
+          </h1>
           {mfaChecking ? (
             <p role="status" className="mt-3 text-sm text-slate-600">Checking sign-in security…</p>
           ) : mfaUnavailable ? (

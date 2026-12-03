@@ -338,7 +338,7 @@ function App() {
     );
   }
 
-  if (isPasswordRecovery || (!user && !mfaChallengeRequired && !mfaChecking)) {
+  if (!mfaChallengeRequired && !mfaChecking && (isPasswordRecovery || !user)) {
     const unconfirmedDeletion = !user && !accountDeletionNotice ? readDeletionAttemptNotice() : null;
     return (
       <>
@@ -366,7 +366,7 @@ function App() {
     return (
       <>
         <OfflineBanner isOnline={isOnline} />
-        {renderLazyPage(<MfaChallengeScreen isOnline={isOnline} />, 'Checking sign-in security...')}
+        {renderLazyPage(<MfaChallengeScreen isOnline={isOnline} isPasswordRecovery={isPasswordRecovery} />, 'Checking sign-in security...')}
         <CheckoutToast status={checkoutStatus} />
       </>
     );

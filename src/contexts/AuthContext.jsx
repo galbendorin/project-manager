@@ -251,6 +251,15 @@ export const AuthProvider = ({ children }) => {
       recoveryRef.current = value;
       setIsPasswordRecovery(value);
     };
+    const exposeSession = (session, acceptInvites) => {
+      if (recoveryRef.current) {
+        // A recovery session may reset the password without opening workspace data.
+        setUser(session.user);
+        return;
+      }
+      acceptSessionUser(session.user);
+      if (acceptInvites) void acceptPendingProjectInvites(session);
+    };
     const applySession = (session, { force = false, verified = false, acceptInvites = false } = {}) => {
       if (!isActive) return;
       const sessionUser = session?.user;
@@ -273,14 +282,8 @@ export const AuthProvider = ({ children }) => {
       const needsInspection = Boolean(session.access_token && (
         verified || gate.status !== 'open' || hasVerifiedMfaFactor(session)
       ));
-      if (recoveryRef.current) {
-        resetInspection();
-        hideWorkspace();
-        setUser(sessionUser);
-        finishBootstrap();
-        return;
-      }
-      if (browserStartsOffline() && needsInspection) {
+      if (recoveryRef.current) hideWorkspace();
+      if (browserStartsOffline() && needsInspection && !recoveryRef.current) {
         // Only a previously admitted, matching identity may use offline data.
         resetInspection();
         const cachedUser = cachedOfflineUserRef.current || loadCachedOfflineUser();
@@ -291,17 +294,15 @@ export const AuthProvider = ({ children }) => {
 
       if (!needsInspection || browserStartsOffline()) {
         resetInspection();
-        acceptSessionUser(sessionUser);
-        if (acceptInvites) void acceptPendingProjectInvites(session);
+        exposeSession(session, acceptInvites);
         finishBootstrap();
         return;
       }
 
       const key = getMfaInspectionKey(session);
       if (!force && key === inspectionKey) {
-        if (gate.status === 'open' && activeUserIdRef.current === nextId) {
-          acceptSessionUser(sessionUser);
-          if (acceptInvites) void acceptPendingProjectInvites(session);
+        if (gate.status === 'open' && (recoveryRef.current || activeUserIdRef.current === nextId)) {
+          exposeSession(session, acceptInvites);
         }
         return;
       }
@@ -330,8 +331,7 @@ export const AuthProvider = ({ children }) => {
           updateGate({ status: result.unavailable ? 'unavailable' : 'required', factors });
         } else {
           updateGate(openMfaGate);
-          acceptSessionUser(observedSession.user);
-          if (acceptInvites) void acceptPendingProjectInvites(observedSession);
+          exposeSession(observedSession, acceptInvites);
         }
       };
       timeout = setTimeout(() => settle({ unavailable: true }), 8000);
@@ -394,7 +394,8 @@ export const AuthProvider = ({ children }) => {
       },
       onSession: (session) => {
         if (!isActive) return;
-        setRecoveryMode(isPasswordRecoveryUrl());
+        // Supabase may already have consumed and removed the recovery hash.
+        setRecoveryMode(recoveryRef.current || isPasswordRecoveryUrl());
         applySession(session, { acceptInvites: true });
       },
       onError: (error) => {
@@ -404,7 +405,7 @@ export const AuthProvider = ({ children }) => {
           setDraftOwner(null);
           setUser(null);
         }
-        setRecoveryMode(isPasswordRecoveryUrl());
+        setRecoveryMode(recoveryRef.current || isPasswordRecoveryUrl());
         finishBootstrap();
       },
 
