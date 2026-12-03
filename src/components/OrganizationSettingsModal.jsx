@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import {
-  canManageOrganization, finishOrganizationSave, getOrganizationErrorMessage, getOrganizationMemberActions,
+  advanceClosedOrganizationCreate, canManageOrganization, finishOrganizationSave, getOrganizationErrorMessage, getOrganizationMemberActions,
   getOrganizationRoleOptions, isPendingOrganizationInvite, ORGANIZATION_ROLE_LABELS,
   prepareOrganizationSave, requestOrganizationOperation,
 } from '../utils/organizationUi';
@@ -113,15 +113,23 @@ export default function OrganizationSettingsModal({
     setWorking(closingOrganization ? 'close' : operation);
     setNotice(null);
     try {
-      const attempt = retry?.attempt ?? await prepareOrganizationSave(userId, operation, input).catch(() => null);
+      let attempt = retry?.attempt ?? await prepareOrganizationSave(userId, operation, input).catch(() => null);
       if (signal.aborted) return;
       if (!attempt) {
         setNotice({ error: true, message: getOrganizationErrorMessage('unavailable') });
         return;
       }
-      const result = await requestOrganizationOperation(supabase, userId, operation, {
-        ...input, requestId: attempt.requestId,
-      }, signal);
+      const submit = current => requestOrganizationOperation(supabase, userId, operation,
+        { ...input, requestId: current.requestId }, signal);
+      let result = await submit(attempt);
+      if (signal.aborted) return;
+      if (creating && operation === 'create' && !retry) {
+        const replacement = advanceClosedOrganizationCreate(attempt, result);
+        if (replacement) {
+          attempt = replacement;
+          result = await submit(attempt);
+        }
+      }
       if (signal.aborted) return;
       const canTryLater = result.code === 'rate_limited' || result.code === 'unauthorized';
       if (result.code === 'unavailable') {

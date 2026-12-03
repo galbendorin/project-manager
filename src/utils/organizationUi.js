@@ -98,6 +98,30 @@ export function finishOrganizationSave({ createKey, requestId }) {
   }
 }
 
+export function advanceClosedOrganizationCreate(attempt, result) {
+  const { createKey, requestId } = attempt;
+  const nextId = result.nextCreateRequestId;
+  if (!createKey || result.code !== 'not_found' || typeof nextId !== 'string'
+    || !REQUEST_UUID.test(nextId) || nextId === requestId) return null;
+
+  // Keep a newer attempt from another tab, and persist the replacement before
+  // sending it so its acknowledgement can also be lost safely.
+  let current = pendingCreates.get(createKey);
+  try {
+    current = globalThis.localStorage.getItem(createKey) ?? current;
+  } catch {
+    // Use the tab's in-memory attempt when browser storage is unavailable.
+  }
+  if (current && current !== requestId && current !== nextId) return null;
+  try {
+    globalThis.localStorage.setItem(createKey, nextId);
+    pendingCreates.delete(createKey);
+  } catch {
+    pendingCreates.set(createKey, nextId);
+  }
+  return { createKey, requestId: nextId };
+}
+
 export async function requestOrganizationOperation(supabase, userId, operation, input = {}, signal) {
   try {
     const { data } = await supabase.auth.getSession();
