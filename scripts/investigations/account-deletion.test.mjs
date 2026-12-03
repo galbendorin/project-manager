@@ -293,6 +293,7 @@ async function applyOrganizationMigrations() {
   }
   for (const name of [
     '20261201181000_add_organizations.sql', '20261201190000_organization_operations.sql', '20261201210000_organization_lifecycle.sql',
+    '20261202220000_organization_save_retries.sql',
   ]) {
     await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
   }
@@ -302,12 +303,84 @@ async function applyOrganizationMigrations() {
 
 const organizationSql = 'select public.manage_organization_v1($1,$2,$3::jsonb) as result';
 const organizationOp = (actor, op, payload = {}) => scalar(organizationSql, [actor, op, JSON.stringify(payload)]);
+const organizationSaveSql = 'select public.manage_organization_save_v1($1,$2,$3::jsonb,$4) as result';
+const organizationSave = (actor, op, payload, requestId) => scalar(organizationSaveSql,
+  [actor, op, JSON.stringify(payload), requestId]);
 async function sendOrganizationInvite(actor, organizationId, recipient, role = 'member') {
   return organizationOp(actor, 'invite', { organizationId, email: email(recipient), role });
 }
 
 test('organisation operations integrate with guarded deletion and preserve personal access', async (t) => {
   await applyOrganizationMigrations();
+
+  await t.test('committed organisation saves replay safely and receipts are removed with the actor', async () => {
+    assert.deepEqual(await query(`select r,
+      has_function_privilege(r,'public.manage_organization_save_v1(uuid,text,jsonb,uuid)','EXECUTE') can_run,
+      has_table_privilege(r,'public.organization_save_receipts','SELECT') can_read
+      from unnest(array['anon','authenticated','service_role']) r order by r`), [
+      { r: 'anon', can_run: false, can_read: false }, { r: 'authenticated', can_run: false, can_read: false },
+      { r: 'service_role', can_run: true, can_read: false },
+    ]);
+    const owner = await user(), other = await user();
+    const requestId = randomUUID();
+    const input = { name: 'Save retry fixture' };
+    const original = await organizationSave(owner, 'create', input, requestId);
+    assert.equal(original.code, 'ok');
+    assert.deepEqual(await organizationSave(owner, 'create', input, requestId), original);
+    // An actor cannot claim somebody else's response simply by supplying the same UUID.
+    const otherResult = await organizationSave(other, 'create', input, requestId);
+    assert.notEqual(otherResult.organizationId, original.organizationId);
+    assert.equal((await organizationSave(owner, 'create', { name: 'Changed' }, requestId)).code, 'conflict');
+    assert.equal(await scalar(`select count(*)::int from public.organizations o join public.organization_members m
+      on m.organization_id=o.id where m.user_id=$1 and o.name=$2`, [owner, input.name]), 1);
+
+    const { organizationId } = original;
+    const rename = { organizationId, name: 'Original rename' };
+    const renameId = randomUUID();
+    const confirmed = await organizationSave(owner, 'update', rename, renameId);
+    const invite = { organizationId, email: email(other), role: 'viewer' };
+    const inviteId = randomUUID();
+    const invited = await organizationSave(owner, 'invite', invite, inviteId);
+    assert.equal(invited.code, 'ok');
+    assert.deepEqual(await organizationSave(owner, 'invite', invite, inviteId), invited);
+    assert.equal(await scalar('select count(*)::int from organization_invites where organization_id=$1', [organizationId]), 1);
+    assert.equal((await organizationSave(owner, 'update', { organizationId, name: 'Newer rename' }, randomUUID())).code, 'ok');
+    assert.deepEqual(await organizationSave(owner, 'update', rename, renameId), confirmed);
+    assert.equal(await scalar('select name from organizations where id=$1', [organizationId]), 'Newer rename');
+
+    const close = { organizationId, delete: true };
+    const closeId = randomUUID();
+    const closed = await organizationSave(owner, 'update', close, closeId);
+    assert.equal(closed.deleted, true);
+    assert.deepEqual(await organizationSave(owner, 'update', close, closeId), closed);
+    assert.equal((await organizationSave(owner, 'create', input, requestId)).code, 'not_found');
+    const scope = await inspect(owner);
+    assert.equal(scope.code, 'eligible');
+    const intent = await start(owner, scope.scopeToken);
+    await mark(owner, intent.attemptId);
+    await hardDelete(owner);
+    assert.equal(await scalar('select count(*)::int from organization_save_receipts where actor_id=$1', [owner]), 0);
+    assert.equal(await scalar('select count(*)::int from organization_save_receipts where actor_id=$1', [other]), 1);
+  });
+
+  await t.test('concurrent replays wait for the first transaction and create one workspace', { skip: !db.native }, async () => {
+    const owner = await user();
+    const name = 'Concurrent save fixture';
+    const args = [owner, 'create', JSON.stringify({ name }), randomUUID()];
+    const writer = await db.connection();
+    try {
+      await writer.query('begin');
+      const first = (await writer.query(organizationSaveSql, args)).rows[0].result;
+      const replay = scalar(organizationSaveSql, args);
+      await writer.query('select pg_sleep(0.10)');
+      const waiting = (await writer.query(`select count(*)::int as n from pg_stat_activity
+        where query like 'select public.manage_organization_save_v1%' and wait_event_type = 'Lock'`)).rows[0].n;
+      await writer.query('commit');
+      assert.deepEqual(await replay, first);
+      assert.equal(waiting, 1);
+      assert.equal(await scalar('select count(*)::int from organizations where name=$1', [name]), 1);
+    } finally { await writer.close(); }
+  });
 
   await t.test('personal accounts remain deletable and unknown dependants still fail closed', async () => {
     const actor = await user();

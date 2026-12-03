@@ -81,6 +81,22 @@ test('invitation revocation validates its target and uses the authenticated acto
   } }]);
 });
 
+test('save request IDs use the receipt RPC with the authenticated actor and normalized input', async () => {
+  const { handler, calls } = setup();
+  assert.equal((await send(handler, 'create', { name: 'Team', requestId: null })).status, 400);
+  assert.equal((await send(handler, 'create', { name: 'Team', requestId: 'invalid' })).status, 400);
+  assert.equal((await send(handler, 'create', {
+    name: ' Team ', requestId: projectId, target_user: organizationId,
+  })).status, 200);
+  assert.deepEqual(calls, [{ name: 'manage_organization_save_v1', input: {
+    target_user: actor.id, operation: 'create', input: { name: 'Team' }, request_id: projectId,
+  } }]);
+
+  const unavailable = setup({ error: { code: 'PGRST202' } });
+  assert.equal((await send(unavailable.handler, 'create', { name: 'Team', requestId: projectId })).status, 503);
+  assert.deepEqual(unavailable.calls.map(call => call.name), ['manage_organization_save_v1']);
+});
+
 test('maps role denial, seat cap, last-owner guard and household transfer failures', async () => {
   for (const [op, body, options, status, code] of [
     ['invite', invite, { code: 'forbidden' }, 403, 'forbidden'],
