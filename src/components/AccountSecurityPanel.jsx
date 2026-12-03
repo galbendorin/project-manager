@@ -84,7 +84,16 @@ export default function AccountSecurityPanel({ userId, isOnline }) {
   };
 
   const finishEnrollment = () => run('enroll', async (isCurrent, checkSession) => {
-    const verifiedSession = await verifyTotpCode(supabase, { factorId: enrollment.factorId, code, isCurrent });
+    let verifiedSession;
+    try {
+      verifiedSession = await verifyTotpCode(supabase, { factorId: enrollment.factorId, code, isCurrent });
+    } catch (error) {
+      if (error?.code !== 'mfa_factor_not_found' || !isCurrent()) throw error;
+      setEnrollment(null);
+      setCode('');
+      setError('This setup expired. Start again and use the new setup key in your authenticator app.');
+      return;
+    }
     if (verifiedSession?.user?.id !== userId) throw new Error('The sign-in session changed.');
     if (!isCurrent()) return;
     const factorId = enrollment.factorId;

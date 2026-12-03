@@ -119,7 +119,10 @@ export async function startTotpEnrollment(supabaseClient, friendlyName) {
   if (error) throw error;
   const { qr_code: image, secret, uri } = data?.totp ?? {};
   if (!data?.id || !secret || !uri) throw new Error('Authenticator setup is unavailable.');
-  const svg = typeof image === 'string' && image.match(/^data:image\/svg\+xml;utf-8,(<svg[\s\S]*)$/i);
+  // Supabase's QR generator can put an XML declaration and a comment before the SVG.
+  const svg = typeof image === 'string'
+    ? image.match(/^data:image\/svg\+xml;utf-8,\s*(?:<\?xml [^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(<svg[\s>][\s\S]*<\/svg>)\s*$/i)
+    : null;
   const qrCode = svg ? `data:image/svg+xml,${encodeURIComponent(svg[1])}` : null;
   return { factorId: data.id, qrCode, secret, uri };
 }
