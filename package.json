@@ -8,30 +8,35 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "eslint src api scripts *.config.js",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
     "smoke:user": "node scripts/run-browser-smoke.mjs",
     "smoke:local": "node scripts/run-smoke-local.mjs",
     "smoke:shopping": "node scripts/run-shopping-smoke.mjs",
     "release:preflight": "node scripts/preflight-release.mjs",
     "check:react-hooks": "node scripts/check-react-hook-imports.mjs",
+    "check:sql-migrations": "node scripts/check-sql-migrations.mjs",
     "test": "node --test ./src/**/*.test.js",
     "test:watch": "node --test --watch ./src/**/*.test.js",
-    "test:ci": "npm run check:react-hooks && npm run lint && node --test --test-reporter=spec ./src/**/*.test.js",
+    "test:ci": "npm run check:react-hooks && npm run check:sql-migrations && npm run lint && npm run typecheck && node --test --test-reporter=spec ./src/**/*.test.js",
     "ci": "npm run test:ci && npm run build",
     "backup:projects": "node scripts/backup_projects.cjs",
+    "backup:verify": "node scripts/verify-project-backup.mjs",
     "backup:list": "node scripts/list_project_ids.cjs",
     "backup:restore": "node scripts/restore_project.cjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.108.1",
+    "@vercel/functions": "^3.12.0",
+    "@vercel/schedules": "^0.0.3",
     "chart.js": "^4.4.1",
     "chartjs-adapter-date-fns": "^3.0.0",
     "date-fns": "^3.0.0",
+    "fflate": "^0.8.3",
     "micro": "^10.0.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "stripe": "^20.4.1",
-    "web-push": "^3.6.7",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
@@ -46,6 +51,7 @@
     "postcss": "^8.4.32",
     "react-test-renderer": "18.3.1",
     "tailwindcss": "^3.4.1",
+    "typescript": "^5.9.3",
     "vite": "^8.0.16"
   }
 }

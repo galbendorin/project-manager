@@ -2,7 +2,7 @@ let xlsxModulePromise = null;
 
 export async function loadXLSX() {
   if (!xlsxModulePromise) {
-    xlsxModulePromise = import('xlsx').catch((err) => {
+    xlsxModulePromise = import('./xlsxWorkbook.js').catch((err) => {
       xlsxModulePromise = null;
       throw err;
     });

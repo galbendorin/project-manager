@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { coveredTables, exportSql, identifier, columnType } from './household-backup.mjs';
+import { coveredTables, exportSql, identifier, columnType, inventoryQuery } from './household-backup.mjs';
 import { verifyBackup } from './verify-household-restore.mjs';
 
 const { PGlite } = await import(process.env.PGLITE_MODULE ? pathToFileURL(process.env.PGLITE_MODULE).href : '@electric-sql/pglite');
@@ -81,6 +81,27 @@ test('read-only export independently restores exact bigint, decimal, JSON and re
     v2.tables=v2.tables.filter(t=>t.name!=='baby_sleep_entries');
     v2.schema=v2.schema.filter(t=>t.name!=='baby_sleep_entries');
     assert.equal((await verifyBackup(v2,()=>new PGlite())).totalRows,8);
+    // A household export after the organisation migration excludes the
+    // same owner's org projects and restores the personal rows and FK scope.
+    const organization = '77777777-7777-4777-8777-777777777777';
+    const orgProject = '88888888-8888-4888-8888-888888888888';
+    await source.exec(`CREATE TABLE public.organizations(id uuid PRIMARY KEY);
+      ALTER TABLE public.projects ADD COLUMN organization_id uuid REFERENCES public.organizations(id) ON DELETE RESTRICT`);
+    await source.query('INSERT INTO public.organizations(id) VALUES ($1)', [organization]);
+    await source.query('INSERT INTO public.projects(id,user_id,organization_id) VALUES ($1,$2,$3)', [orgProject,owner,organization]);
+    await source.query('INSERT INTO public.manual_todos(id,user_id,project_id) VALUES ($1,$2,$3)', [parent,owner,orgProject]);
+    const orgInventory = (await source.query(`SELECT (${inventoryQuery}) AS tables`)).rows[0];
+    const organisationResults = await source.exec(exportSql(orgInventory, owner));
+    const personalBundle = organisationResults.flatMap(r=>r.rows).find(r=>r.household_backup).household_backup;
+    assert.ok(personalBundle.excluded_tables.includes('organizations'));
+    assert.equal((await verifyBackup(personalBundle,()=>new PGlite())).totalRows,9);
+    const exportedProjects = personalBundle.tables.find(t=>t.name==='projects');
+    assert.deepEqual(JSON.parse(exportedProjects.rows_json).map(p=>[p.id,p.organization_id]), [[project,null]]);
+    const modifiedRows = exportedProjects.rows_json.replace('"organization_id": null', `"organization_id": "${organization}"`);
+    const hash = (await source.query(`SELECT encode(sha256(convert_to(($1::jsonb -> 0)::text,'UTF8')),'hex') AS sha256`, [modifiedRows])).rows[0].sha256;
+    Object.assign(exportedProjects, { rows_json: modifiedRows, sha256: hash });
+    await assert.rejects(verifyBackup(personalBundle,()=>new PGlite()),/check constraint/i);
+    await source.query('DELETE FROM public.manual_todos WHERE id=$1', [parent]);
     // A shared-project entry cannot silently disappear from an owned timesheet.
     const otherOwner = '55555555-5555-4555-8555-555555555555';
     const externalProject = '66666666-6666-4666-8666-666666666666';

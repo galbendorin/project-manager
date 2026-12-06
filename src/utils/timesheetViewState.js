@@ -108,10 +108,11 @@ export const formatSyncTimeLabel = (value) => {
 export const queryTimesheetProjects = async () => {
   let includeMembers = true;
   let includeIsDemo = true;
+  let includeOrganizationFilter = true;
   let data = null;
   let error = null;
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     const selectFields = [
       'id',
       'user_id',
@@ -122,9 +123,10 @@ export const queryTimesheetProjects = async () => {
       includeMembers ? 'project_members(id, user_id, member_email, role, invited_by_user_id, created_at)' : null,
     ].filter(Boolean).join(', ');
 
-    const response = await supabase
+    const query = supabase
       .from('projects')
-      .select(selectFields)
+      .select(selectFields);
+    const response = await (includeOrganizationFilter ? query.is('organization_id', null) : query)
       .order('updated_at', { ascending: false });
 
     data = response.data;
@@ -139,6 +141,10 @@ export const queryTimesheetProjects = async () => {
     }
     if (includeIsDemo && isMissingColumnError(error, 'is_demo')) {
       includeIsDemo = false;
+      shouldRetry = true;
+    }
+    if (includeOrganizationFilter && isMissingColumnError(error, 'organization_id')) {
+      includeOrganizationFilter = false;
       shouldRetry = true;
     }
     if (!shouldRetry) break;

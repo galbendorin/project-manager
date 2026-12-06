@@ -266,7 +266,7 @@ export const LEGAL_CONTENT = {
     intro:
       `Use this page to request access, correction, deletion, restriction, portability, or to raise a privacy concern with ${PRODUCT_NAME}.`,
     summary:
-      'Requests are handled by email. We may ask for reasonable proof of identity before acting on a request.',
+      'You can download a JSON copy of your data from Account & Billing when signed in. You can send privacy requests by email. We may ask for reasonable proof of identity before acting on a request.',
     sidebar: {
       title: 'Request route',
       items: [

@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { IDBFactory } from 'fake-indexeddb';
 import { startAuthBootstrap } from '../utils/authBootstrap.js';
+import * as authMfa from '../utils/authMfa.js';
 import { createShoppingDraftOwner } from '../utils/shoppingDraftOwner.js';
 import { createShoppingCreateJournal } from '../utils/shoppingCreateJournal.js';
 import { createTaskCompletionSession } from '../utils/taskCompletionSession.js';
@@ -19,10 +20,14 @@ const value = { text: 'Private grocery', items: [{ title: 'Private grocery', ope
 // Execute the actual AuthProvider and bootstrap; replace only JSX rendering
 // with its context value. Slot/effect scheduling lets tests emit several auth
 // events before React's next render, and hold sign-out/cleanup completions.
-async function fixture(t, { offline = false, enabled = true, flag = { value: enabled ? 'true' : 'false' }, cached = null } = {}) {
+async function fixture(t, { offline = false, enabled = true, flag = { value: enabled ? 'true' : 'false' }, cached = null, mfa = {}, initialHash = '' } = {}) {
   const slots = [], effects = []; let cursor = 0, listener, mounted = true, cachedUser = cached;
   const initial = deferred(), signOut = deferred(), cleanup = deferred(), journals = [];
   const indexedDB = new IDBFactory(); let delayCleanup = false;
+  const navigator = { onLine: !offline };
+  const window = Object.assign(new EventTarget(), {
+    location: { search: '', hash: initialHash, href: 'https://pmworkspace.example/' + initialHash }, history: { replaceState() {} },
+  });
   const same = (a, b) => a && b && a.length === b.length && a.every((item, index) => Object.is(item, b[index]));
   const hooks = {
     createContext: () => ({}), useContext: () => ({}),
@@ -47,14 +52,14 @@ async function fixture(t, { offline = false, enabled = true, flag = { value: ena
   };
   const auth = { getSession: () => initial.promise,
     onAuthStateChange: callback => { listener = callback; return { data: { subscription: { unsubscribe() {} } } }; },
-    signOut: () => signOut.promise };
+    signOut: () => signOut.promise, mfa };
   const source = (await readFile(new URL('./AuthContext.jsx', import.meta.url), 'utf8'))
     .replace(/^import[\s\S]*?from ['"][^'"]+['"];\n/gm, '')
     .replace(/export const /g, 'const ')
     .replace('import.meta.env.VITE_SHOPPING_DURABLE_CREATES', JSON.stringify(flag.value) ?? 'undefined')
     .replace(/return \(\s*<AuthContext.Provider[\s\S]*?<\/AuthContext.Provider>\s*\);/, 'return value;');
-  const renderProvider = vm.runInNewContext(`${source}\nAuthProvider`, { ...hooks, navigator: { onLine: !offline },
-    URLSearchParams, console: { warn() {} }, startAuthBootstrap, supabase: { auth },
+  const renderProvider = vm.runInNewContext(`${source}\nAuthProvider`, { ...hooks, ...authMfa, navigator, window,
+    URL, URLSearchParams, setTimeout, clearTimeout, console: { warn() {} }, startAuthBootstrap, supabase: { auth },
     createTaskCompletionSession,
     TaskCompletionSessionContext: { Provider: ({ children }) => children },
     createShoppingDraftOwner: args => createShoppingDraftOwner({ ...args, createJournal: options => {
@@ -63,12 +68,16 @@ async function fixture(t, { offline = false, enabled = true, flag = { value: ena
     loadCachedOfflineUser: () => cachedUser, saveCachedOfflineUser: user => { cachedUser = user; },
     clearCachedOfflineUser: userId => { if (cachedUser?.id === userId) cachedUser = null; },
     clearAiSettings() {}, clearOfflineDataForUser: () => delayCleanup ? cleanup.promise : Promise.resolve(),
+    clearDeletedAuthSession: () => true, publishAccountDeletion() {},
+    clearDeletedAccountShoppingJournal: async () => {},
   });
   const render = () => { cursor = 0; const result = renderProvider({ children: null }); effects.splice(0).forEach(effect => effect()); return result; };
   const close = () => { if (mounted) { mounted = false; slots.forEach(slot => slot.cleanup?.()); } };
   t.after(close);
-  return { render, close, journals, initial, signOut, cleanup,
-    emit: (event, user = null) => listener(event, user ? { user } : null),
+  return { render, close, journals, initial, signOut, cleanup, auth,
+    clearHash: () => { window.location.hash = ''; },
+    emit: (event, user = null, accessToken) => listener(event, user ? { user, access_token: accessToken } : null),
+    setOnline: value => { navigator.onLine = value; window.dispatchEvent(new Event(value ? 'online' : 'offline')); },
     holdCleanup: () => { delayCleanup = true; },
     replayEffects: () => {
       const active = slots.filter(slot => slot.effect);
@@ -176,4 +185,219 @@ test('failed sign-out keeps the current draft authority and input', async t => {
   lease.edit(value); await lease.flush(); const leaving = context.signOut();
   f.signOut.resolve({ error: new Error('Offline') }); await leaving;
   assert.equal(f.render().shoppingDraftScope, context.shoppingDraftScope); assert.equal(lease.snapshot().value.text, value.text);
+});
+
+const factor = { id: 'totp-a', factor_type: 'totp', status: 'verified' };
+const protectedUser = { id: 'a', factors: [factor] };
+const assurance = (currentLevel, nextLevel = currentLevel) => ({ data: { currentLevel, nextLevel } });
+const jwt = (sessionId, aal, iat = 1) =>
+  `header.${Buffer.from(JSON.stringify({ sub:'a', session_id:sessionId, aal, iat })).toString('base64url')}.signature`;
+
+test('a live account without a verified factor is published synchronously with zero assurance lookups', async t => {
+  let checks = 0;
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async () => { checks++; return assurance('aal1'); } } });
+  f.render();
+  f.emit('SIGNED_IN', { id:'a', factors:[{ ...factor, status:'unverified' }] }, 'token-a');
+  assert.equal(f.render().user.id, 'a');
+  assert.equal(f.render().mfaChecking, false);
+  assert.equal(f.render().shoppingDraftScope.userId, 'a');
+  await tick();
+  assert.equal(checks, 0);
+});
+
+test('protected bootstrap withholds user and draft capability until the verified session passes assurance', async t => {
+  const first = deferred(), elevated = deferred(), tokens = [];
+  const f = await fixture(t, { mfa: {
+    getAuthenticatorAssuranceLevel: token => { tokens.push(token); return token === 'aal1-token' ? first.promise : elevated.promise; },
+  } });
+  f.render();
+  f.initial.resolve({ data: { session: { user:protectedUser, access_token:'aal1-token' } } });
+  await tick();
+  assert.equal(f.render().mfaChecking, true);
+  assert.equal(f.render().user, null);
+  assert.equal(f.render().shoppingDraftScope, null);
+  first.resolve(assurance('aal1','aal2'));
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+  assert.equal(f.render().mfaFactors[0].id, factor.id);
+  f.emit('SIGNED_IN', protectedUser, 'aal1-token');
+  await tick();
+  assert.deepEqual(tokens, ['aal1-token']);
+
+  f.auth.mfa.challenge = async () => ({ data: { id:'challenge-a' } });
+  f.auth.mfa.verify = async () => {
+    f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'aal2-token');
+    return { data:{ user:protectedUser, access_token:'aal2-token' } };
+  };
+  await f.render().completeMfaChallenge(factor.id,'001234');
+  assert.equal(f.render().shoppingDraftScope, null);
+  elevated.resolve(assurance('aal2'));
+  await tick();
+  assert.equal(f.render().user.id, 'a');
+  assert.equal(f.render().mfaChallengeRequired, false);
+  assert.equal(f.render().shoppingDraftScope.userId, 'a');
+  assert.deepEqual(tokens, ['aal1-token','aal2-token']);
+});
+
+test('an MFA lookup from the former account cannot publish it after replacement sign-in', async t => {
+  const reply = deferred();
+  const f = await fixture(t, { mfa:{ getAuthenticatorAssuranceLevel: () => reply.promise } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, 'token-a');
+  await tick();
+  f.emit('SIGNED_IN', { id:'b' }, 'token-b');
+  const replacement = f.render().shoppingDraftScope;
+  reply.resolve(assurance('aal2'));
+  f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'obsolete-token');
+  await tick();
+  assert.equal(f.render().user.id, 'b');
+  assert.equal(f.render().shoppingDraftScope, replacement);
+});
+
+test('account deletion clears the pending MFA challenge and cannot restore the deleted account', async t => {
+  const reply = deferred();
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: () => reply.promise } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, 'deleted-token');
+  await tick();
+  assert.equal(f.render().mfaChecking, true);
+  f.render().finishAccountDeletion('a', 'fixture-reference');
+  reply.resolve(assurance('aal2'));
+  f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'deleted-elevated-token');
+  await tick();
+  assert.equal(f.render().mfaChecking, false);
+  assert.equal(f.render().mfaChallengeRequired, false);
+  assert.equal(f.render().user, null);
+  assert.equal(f.render().shoppingDraftScope, null);
+  assert.equal(f.render().accountDeletionNotice.reference, 'fixture-reference');
+});
+
+test('an unavailable check keeps online workspace closed and explicit retry can recover', async t => {
+  let fail = true;
+  const f = await fixture(t, { mfa:{ getAuthenticatorAssuranceLevel: async () => fail ? { error:new Error('offline') } : assurance('aal1','aal2') } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, 'token-a');
+  await tick();
+  assert.equal(f.render().mfaUnavailable, true);
+  assert.equal(f.render().user, null);
+  fail = false;
+  f.render().refreshMfaState();
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+  assert.equal(f.render().mfaUnavailable, false);
+});
+
+test('offline cached access skips the network, then reconnect checks the live MFA session', async t => {
+  const tokens = [];
+  const f = await fixture(t, { offline:true, cached:{ id:'a' }, mfa:{
+    getAuthenticatorAssuranceLevel: async token => { tokens.push(token); return assurance('aal1','aal2'); },
+  } });
+  const cachedScope = f.render().shoppingDraftScope;
+  f.initial.resolve({ data: { session:{ user:protectedUser, access_token:'token-a' } } });
+  await tick();
+  assert.deepEqual(tokens, []);
+  assert.equal(f.render().shoppingDraftScope, cachedScope);
+  f.setOnline(true);
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+  assert.equal(f.render().user, null);
+  assert.throws(() => cachedScope.acquire(), /JOURNAL_OWNER_CHANGED/);
+  f.setOnline(false);
+  assert.equal(f.render().user.id, 'a');
+  assert.equal(f.render().mfaChallengeRequired, false);
+  assert.deepEqual(tokens, ['token-a']);
+});
+
+test('an unverified new identity never replaces a different cached owner when going offline', async t => {
+  const f = await fixture(t, { cached:{ id:'cached' }, mfa:{ getAuthenticatorAssuranceLevel: async () => assurance('aal1','aal2') } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, 'token-a');
+  await tick();
+  f.setOnline(false);
+  assert.equal(f.render().user, null);
+  assert.equal(f.render().mfaChallengeRequired, false);
+  assert.equal(f.render().shoppingDraftScope, null);
+});
+
+test('password recovery for a protected account verifies MFA before allowing reset without opening workspace', async t => {
+  const tokens = [];
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async token => {
+    tokens.push(token);
+    return token === 'recovery-token' ? assurance('aal1', 'aal2') : assurance('aal2');
+  } } });
+  f.render();
+  f.emit('PASSWORD_RECOVERY', protectedUser, 'recovery-token');
+  assert.equal(f.render().isPasswordRecovery, true);
+  assert.equal(f.render().mfaChecking, true);
+  assert.equal(f.render().recoveryUser, null);
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+  assert.equal(f.render().shoppingDraftScope, null);
+
+  f.auth.mfa.challenge = async () => ({ data: { id: 'challenge-a' } });
+  f.auth.mfa.verify = async () => {
+    f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'elevated-recovery-token');
+    return { data: { user: protectedUser, access_token: 'elevated-recovery-token' } };
+  };
+  await f.render().completeMfaChallenge(factor.id, '001234');
+  await tick();
+  const recovery = f.render();
+  assert.equal(recovery.mfaChallengeRequired, false);
+  assert.equal(recovery.isPasswordRecovery, true);
+  assert.equal(recovery.recoveryUser.id, 'a');
+  assert.equal(recovery.user, null);
+  assert.equal(recovery.shoppingDraftScope, null);
+  assert.deepEqual(tokens, ['recovery-token', 'elevated-recovery-token']);
+
+  const finish = recovery.clearPasswordRecovery({ signOutSession: true });
+  f.emit('SIGNED_OUT');
+  f.signOut.resolve({ error: null });
+  await finish;
+  assert.equal(f.render().isPasswordRecovery, false);
+  assert.equal(f.render().user, null);
+});
+
+test('password recovery without a verified factor proceeds immediately', async t => {
+  let checks = 0;
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async () => { checks++; return assurance('aal1'); } } });
+  f.render();
+  f.emit('PASSWORD_RECOVERY', { id: 'a' }, 'recovery-token');
+  const recovery = f.render();
+  assert.equal(recovery.isPasswordRecovery, true);
+  assert.equal(recovery.recoveryUser.id, 'a');
+  assert.equal(recovery.user, null);
+  assert.equal(recovery.shoppingDraftScope, null);
+  assert.equal(recovery.mfaChecking, false);
+  await tick();
+  assert.equal(checks, 0);
+});
+
+test('bootstrap keeps recovery active when the SDK consumed the link hash', async t => {
+  const f = await fixture(t, { initialHash: '#type=recovery' });
+  f.render();
+  f.clearHash();
+  f.initial.resolve({ data: { session: { user: { id: 'a' }, access_token: 'recovery-token' } } });
+  await tick();
+  assert.equal(f.render().isPasswordRecovery, true);
+  assert.equal(f.render().recoveryUser.id, 'a');
+  assert.equal(f.render().user, null);
+  assert.equal(f.render().shoppingDraftScope, null);
+});
+
+test('routine refresh of an accepted AAL2 session keeps workspace authority', async t => {
+  let checks = 0;
+  const f = await fixture(t, { mfa:{ getAuthenticatorAssuranceLevel:async () => { checks++; return assurance('aal2'); } } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, jwt('session','aal2'));
+  await tick();
+  const scope = f.render().shoppingDraftScope;
+  f.emit('TOKEN_REFRESHED', protectedUser, jwt('session','aal2',2));
+  await tick();
+  assert.equal(checks, 1);
+  assert.equal(f.render().shoppingDraftScope, scope);
+  f.emit('TOKEN_REFRESHED', { id:'a', factors:[] }, jwt('session','aal1',3));
+  assert.equal(f.render().shoppingDraftScope, scope);
+  assert.equal(f.render().mfaChallengeRequired, false);
+  await tick();
+  assert.equal(checks, 1);
 });

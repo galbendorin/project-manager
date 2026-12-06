@@ -13,6 +13,7 @@ export function useWorkspaceQuickCapture({
   isMobile,
   isOnline,
   launchShortcut,
+  readOnly = false,
   projectId,
   addTodo,
   addRegisterItems,
@@ -72,10 +73,11 @@ export function useWorkspaceQuickCapture({
   );
 
   const handleOpenQuickCapture = useCallback(() => {
+    if (readOnly) return;
     setQuickCaptureMode('smart');
     setQuickCaptureStatus('');
     setIsQuickCaptureOpen(true);
-  }, []);
+  }, [readOnly]);
 
   const handleCloseQuickCapture = useCallback(() => {
     if (quickCaptureSaving) return;
@@ -94,16 +96,17 @@ export function useWorkspaceQuickCapture({
       setActiveSubView(null);
     }
 
-    if (launchShortcut.openQuickCapture && isMobile) {
+    if (launchShortcut.openQuickCapture && isMobile && !readOnly) {
       setQuickCaptureMode('smart');
       setQuickCaptureStatus('');
       setIsQuickCaptureOpen(true);
     }
 
     appliedLaunchShortcutRef.current = intentKey;
-  }, [isMobile, launchShortcut, projectId, setActiveSubView, setActiveTab]);
+  }, [isMobile, launchShortcut, projectId, readOnly, setActiveSubView, setActiveTab]);
 
   const handleSubmitQuickCapture = useCallback(async () => {
+    if (readOnly) return;
     const captureEntries = (quickCaptureMode === 'smart' ? quickCaptureItems : [activeCaptureRoute])
       .map((item) => ({
         ...item,
@@ -298,6 +301,7 @@ export function useWorkspaceQuickCapture({
     quickCaptureMode,
     quickCaptureRouteBreakdown,
     quickCaptureSaving,
+    readOnly,
     setUndoAction,
   ]);
 

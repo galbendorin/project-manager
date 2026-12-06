@@ -61,6 +61,48 @@ function makeManualTimerDriver() {
   };
 }
 
+test('a confirmed role downgrade cancels organisation completion scopes and retries across unmounts', async () => {
+  const timer = makeManualTimerDriver();
+  const load = await sourceModules(mockTransport(() => ({ data: [] })));
+  const { createTaskCompletionSession } = await load('src/utils/taskCompletionSession.js');
+  const session = createTaskCompletionSession({
+    initialUserId: owner, setTimer: timer.setTimeout, clearTimer: timer.clearTimeout,
+  });
+  const member = { organizationId: 'team', role: 'member' };
+  const other = { organizationId: 'another-team', role: 'admin' };
+  session.setOrganizationMemberships(owner, [member, other]);
+  const teamScope = session.getTaskScope(['team']);
+  const personalScope = session.getScope();
+  const otherScope = session.getTaskScope(['another-team']);
+  const calls = [];
+  const recoveryScope = { id: todoOneId, parentTodoId: todoOneId, sourceTodo: { _id: todoOneId }, normalizedRecurrence: { type: 'weekly' } };
+  session.recordRecurringRecovery(recoveryScope, teamScope);
+  const save = key => () => { calls.push(key); return { ok: true }; };
+  session.schedule({ key: 'team', todo: recoveryScope.sourceTodo, scope: teamScope, delayMs: 10, commit: save('team') });
+  session.schedule({ key: 'personal', todo: { _id: todoTwoId }, scope: personalScope, delayMs: 10, commit: save('personal') });
+  session.schedule({ key: 'another-team', todo: { _id: todoTwoId }, scope: otherScope, delayMs: 10, commit: save('another-team') });
+  const waitToWrite = deferred();
+  const inFlight = session.enqueueProjectMutation(projectOneId, async scope => {
+    await waitToWrite.promise;
+    if (scope.isCurrent()) calls.push('stale-on-resume');
+    return { ok: scope.isCurrent() };
+  }, teamScope);
+  await flushMicrotasks();
+
+  session.setOrganizationMemberships(owner, [{ ...member, role: 'viewer' }, other]);
+  assert.equal(teamScope.isCurrent(), false);
+  assert.equal(session.getTaskScope(['team']), null);
+  assert.equal(session.isPending('team'), false);
+  assert.equal(session.getSnapshot().recurringRecoveries.length, 0);
+  session.setOrganizationMemberships(owner, [member, other]);
+  assert.equal(teamScope.isCurrent(), false, 'a new grant cannot revive cancelled work');
+  waitToWrite.resolve();
+  await inFlight;
+  await timer.runAll();
+  assert.deepEqual(calls, ['personal', 'another-team']);
+  session.dispose();
+});
+
 function makeMatrixWindow({ matrixMode = true, timerDriver = null, storageInitial = {} } = {}) {
   const store = new Map([
     ['pmworkspace:todo-view-mode:v1', matrixMode ? '{"mode":"matrix"}' : '{"mode":"list"}'],
@@ -1771,6 +1813,7 @@ test('saved recurring recovery retries route through complete_recurring_manual_t
 
   let rpcOutcome = 'non-missing-error';
   const transport = mockTransport((request) => {
+    if (request.table === 'projects' && request.single) return { data: { id: projectOneId, organization_id: null }, error: null };
     if (request.operation === 'rpc' && request.name === 'complete_recurring_manual_todo_v1') {
       if (rpcOutcome === 'non-missing-error') {
         return { data: null, error: { code: '42501', message: 'Temporary RLS denial' } };
@@ -2001,6 +2044,7 @@ test('saved recurring recovery retries route through complete_recurring_manual_t
     // Transient 40001 serialization conflict must NOT discard the saved recovery; only explicit RECURRING_COMPLETION_STALE clears it.
     let staleOutcome = 'transient-40001';
     const staleTransport = mockTransport((request) => {
+      if (request.table === 'projects' && request.single) return { data: { id: projectOneId, organization_id: null }, error: null };
       if (request.operation === 'rpc' && request.name === 'complete_recurring_manual_todo_v1') {
         if (staleOutcome === 'transient-40001') {
           return { data: null, error: { code: '40001', message: 'could not serialize access due to concurrent update' } };

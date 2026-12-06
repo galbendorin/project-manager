@@ -9,6 +9,7 @@ const Header = ({
   projectName = 'Project Management OS',
   moduleType,
   moduleCount,
+  readOnly = false,
   isExternalView, 
   onToggleExternalView, 
   onLoadTemplate,
@@ -36,9 +37,8 @@ const Header = ({
   const baselineMenuRef = useRef(null);
   const [showBaselineMenu, setShowBaselineMenu] = useState(false);
   const [baselineMenuStyle, setBaselineMenuStyle] = useState({ top: 0, left: 0 });
-  const { canBaseline, canExport, canImport, hasTabAccess, isPaid } = usePlan();
+  const { canBaseline, canExport, canImport, hasTabAccess, organization } = usePlan();
   const isTimesheetTab = activeTab === 'timesheets';
-  const showBillingButton = Boolean(onOpenBilling) && !isPaid;
 
   const updateBaselineMenuPosition = useCallback(() => {
     if (typeof window === 'undefined' || !baselineButtonRef.current) return;
@@ -191,6 +191,15 @@ const Header = ({
           count={moduleCount}
           className="min-w-0"
         />
+        {onOpenBilling && (
+          <button
+            type="button"
+            onClick={onOpenBilling}
+            className="pm-subtle-button ml-auto min-h-[44px] shrink-0 rounded-lg px-3 text-xs font-semibold lg:ml-1 lg:min-h-8"
+          >
+            Account &amp; Billing
+          </button>
+        )}
       </div>
       
       <div className="w-full lg:w-auto overflow-x-auto no-scrollbar pb-1 -mb-1">
@@ -212,7 +221,7 @@ const Header = ({
 
         {activeTab === 'schedule' ? (
           <div className="flex items-center gap-1.5 min-w-max lg:min-w-0 lg:flex-wrap">
-            {isDemoProject && (
+            {isDemoProject && !readOnly && (
               <>
                 <button
                   onClick={onShowDemoBenefits}
@@ -241,27 +250,28 @@ const Header = ({
             )}
 
             {/* Import button */}
-            {canImport && (
+            {canImport && !readOnly && (
               <>
                 <button
                   onClick={handleImportClick}
                   className="shrink-0 text-[11px] font-medium text-slate-500 border border-slate-200 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50 px-2.5 py-1.5 rounded-md transition-all flex items-center gap-1"
-                  title="Import a PM Workspace file (.json) or Excel workbook (.xlsx)"
+                  title="Import a PM Workspace file (.json), Excel workbook (.xlsx), or CSV (.csv)"
                 >
                   ↑ Import
                 </button>
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".json,.xlsx,.xls,.csv"
+                  accept=".json,.xlsx,.csv"
                   onChange={handleFileChange}
                   className="hidden"
                 />
               </>
             )}
 
-            <button
+            {!readOnly && <button
               ref={baselineButtonRef}
+              disabled={Boolean(organization && !canBaseline)}
               onClick={handleBaselineButtonClick}
               className={`shrink-0 text-[11px] font-medium px-2.5 py-1.5 rounded-md transition-all flex items-center gap-1.5 border ${
                 !canBaseline
@@ -270,7 +280,7 @@ const Header = ({
                     ? 'text-purple-700 border-purple-200 bg-purple-50 hover:bg-purple-100'
                     : 'text-slate-500 border-slate-200 hover:border-purple-300 hover:text-purple-600 hover:bg-purple-50'
               }`}
-              title={!canBaseline ? 'Baseline — Pro feature' : 'Open baseline options'}
+              title={canBaseline ? 'Open baseline options' : organization ? 'Contact a workspace owner or admin about baseline access' : 'Baseline — Pro feature'}
               aria-haspopup="menu"
               aria-expanded={showBaselineMenu}
             >
@@ -285,7 +295,7 @@ const Header = ({
               )}
               Baseline
               {canBaseline && <span className="text-[9px] ml-0.5">▾</span>}
-            </button>
+            </button>}
 
             <div className="hidden sm:block h-5 w-px bg-slate-200 mx-0.5" />
             <select
@@ -297,15 +307,15 @@ const Header = ({
               <option value="2week">2 Weeks</option>
               <option value="month">Monthly</option>
             </select>
-            <button
+            {!readOnly && <button
               onClick={onNewTask}
               className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium py-1.5 px-3 rounded-md transition-all flex items-center gap-1.5"
             >
               <span className="text-[13px] leading-none">+</span>
               New Task
-            </button>
+            </button>}
           </div>
-        ) : canAddEntry && addEntryLabel ? (
+        ) : !readOnly && canAddEntry && addEntryLabel ? (
           <button
             onClick={onAddRegisterItem}
             className="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium py-1.5 px-3 rounded-md transition-all flex items-center gap-1.5"
@@ -331,16 +341,6 @@ const Header = ({
           />
         )}
 
-        {/* Billing / Upgrade button */}
-        {showBillingButton && (
-          <button
-            onClick={onOpenBilling}
-            className="shrink-0 text-[11px] font-medium text-slate-500 border border-slate-200 hover:border-slate-300 hover:bg-slate-50 px-2.5 py-1.5 rounded-md transition-all"
-            title="Billing & plan"
-          >
-            Billing
-          </button>
-        )}
         </div>
       </div>
     </header>

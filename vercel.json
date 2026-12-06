@@ -43,7 +43,90 @@
       ]
     }
   ],
+  "functions": {
+    "api/habit-reminders-dispatch.js": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "habit-reminders-dispatch": {
+      "schedule": "*/15 * * * *",
+      "function": "api/habit-reminders-dispatch"
+    }
+  },
   "rewrites": [
+    {
+      "source": "/api/health",
+      "destination": "/api/push-subscriptions?op=health"
+    },
+    {
+      "source": "/api/client-error",
+      "destination": "/api/push-subscriptions?op=client-error"
+    },
+    {
+      "source": "/api/push-public-key",
+      "destination": "/api/push-subscriptions"
+    },
+    {
+      "source": "/api/project-members-invite",
+      "destination": "/api/project-members?op=invite"
+    },
+    {
+      "source": "/api/project-members-remove",
+      "destination": "/api/project-members?op=remove"
+    },
+    {
+      "source": "/api/project-members-accept-pending",
+      "destination": "/api/project-members?op=accept-pending"
+    },
+    {
+      "source": "/api/account-export",
+      "destination": "/api/account?op=export"
+    },
+    {
+      "source": "/api/account-deletion-check",
+      "destination": "/api/account?op=deletion-check"
+    },
+    {
+      "source": "/api/account-delete",
+      "destination": "/api/account?op=delete"
+    },
+    {
+      "source": "/api/organizations-create",
+      "destination": "/api/organizations?op=create"
+    },
+    {
+      "source": "/api/organizations-update",
+      "destination": "/api/organizations?op=update"
+    },
+    {
+      "source": "/api/organizations-invite",
+      "destination": "/api/organizations?op=invite"
+    },
+    {
+      "source": "/api/organizations-invite-revoke",
+      "destination": "/api/organizations?op=invite-revoke"
+    },
+    {
+      "source": "/api/organizations-accept-invites",
+      "destination": "/api/organizations?op=accept-invites"
+    },
+    {
+      "source": "/api/organizations-member-role",
+      "destination": "/api/organizations?op=member-role"
+    },
+    {
+      "source": "/api/organizations-member-remove",
+      "destination": "/api/organizations?op=member-remove"
+    },
+    {
+      "source": "/api/organizations-assign-project",
+      "destination": "/api/organizations?op=assign-project"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"

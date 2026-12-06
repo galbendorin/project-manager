@@ -24,7 +24,8 @@ const StatusReportSummaryCards = ({
           {RAG_OPTIONS.map(rag => (
             <button
               key={rag}
-              onClick={() => onChangeOverallRag(rag)}
+              disabled={!onChangeOverallRag}
+              onClick={() => onChangeOverallRag?.(rag)}
               className={`w-7 h-7 rounded-full border-2 transition-all ${
                 statusReport.overallRag === rag
                   ? `${ragStyles[rag].bg} border-slate-800 scale-110`

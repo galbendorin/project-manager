@@ -4,6 +4,8 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import React from 'react';
 import { transformWithOxc } from 'vite';
+import * as appRouteManifest from '../utils/appRouteManifest.js';
+import { resolveOrganizationProjectPlan } from '../utils/planAccess.js';
 
 // Exercise the actual App route branches and callbacks with controlled hooks.
 // Lazy page contents and account services are irrelevant to the update notice.
@@ -32,8 +34,11 @@ function fixture({ path = '/shopping', pending = true, activation = Promise.reso
   const renderApp = vm.runInNewContext(`${code}\nApp`, {
     React, useState, useEffect, useCallback: callback => callback,
     lazy: () => () => null, Suspense: ({ children }) => children, window,
+    ...appRouteManifest, resolveOrganizationProjectPlan,
+    supabase: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: project, error: null }) }) }) }) },
     useAuth: () => ({ user: { id: 'test-owner', email: 'owner@example.test' }, loading: false }),
     usePlan: () => ({ householdToolsEnabled: true, financeToolsEnabled: true, loading: false }),
+    ProjectPlanProvider: ({ children }) => children,
     useCheckoutStatus: () => null, useOnlineStatus: () => true,
     useTodoSourceNavigation: () => ({ request: null, error: '', openSource() {}, clear() {} }),
     OfflineBanner: () => null, CheckoutToast: () => null, AppStartupReady: () => null,
@@ -53,22 +58,37 @@ function fixture({ path = '/shopping', pending = true, activation = Promise.reso
     reloads: () => reloads,
   };
 }
-function button(node) {
+function findElement(node, predicate) {
   if (!node || typeof node !== 'object') return null;
-  if (node.type === 'button' && ['Update now', 'Updating…'].includes(node.props.children)) return node;
+  if (predicate(node)) return node;
   for (const child of [node.props?.children].flat(Infinity)) {
-    const found = button(child); if (found) return found;
+    const found = findElement(child, predicate);
+    if (found) return found;
   }
   return null;
+}
+function button(node) {
+  return findElement(node, (el) => el.type === 'button' && ['Update now', 'Updating…'].includes(el.props.children));
 }
 for (const path of ['/shopping', '/meals', '/track', '/']) {
   test(`waiting update is actionable on ${path} without a selected project`, () => {
     assert.equal(button(fixture({ path }).render())?.props.children, 'Update now');
   });
 }
-test('the project workspace retains its update action', () => {
+test('unknown authenticated path renders clean fallback while preserving update notice', () => {
+  const rendered = fixture({ path: '/unknown-page' }).render();
+  const routeNotFoundNode = findElement(rendered, (el) => typeof el.type === 'function' && el.type.name === 'RouteNotFound');
+  assert.ok(routeNotFoundNode);
+  assert.equal(routeNotFoundNode.props.path, '/unknown-page');
+  const fallbackSerialized = JSON.stringify(routeNotFoundNode.type(routeNotFoundNode.props));
+  assert.match(fallbackSerialized, /This page could not be found/);
+  assert.match(fallbackSerialized, /Back to projects/);
+  assert.equal(button(rendered)?.props.children, 'Update now');
+});
+test('the project workspace retains its update action', async () => {
   const f = fixture({ path: '/', project: { id: 'test-project' } });
   f.render(); f.flush();
+  await new Promise(setImmediate);
   assert.equal(button(f.render())?.props.children, 'Update now');
 });
 test('Shopping displays an update that arrives after the page opens', () => {

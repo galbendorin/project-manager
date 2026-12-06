@@ -268,6 +268,7 @@ export default function TodoViewHeaderControls({
                 <div className="h-full overflow-y-auto px-4 py-4 pb-16 space-y-3">
                   <MobileField label="Scope">
                     <select
+                      aria-label="Task scope"
                       value={scope}
                       onChange={(e) => onScopeChange(e.target.value)}
                       className="px-3 py-2.5 text-sm border border-slate-200 rounded-xl bg-white w-full"

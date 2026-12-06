@@ -4,19 +4,21 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 const source = (await readFile(new URL('./useProjectHomeLoading.js', import.meta.url), 'utf8'))
-  .replace(/^import[^\n]+\n/, '').replace('export function ', 'function ');
+  .replace(/^import[^\n]+\n/gm, '').replace('export function ', 'function ');
 const tick = () => new Promise(setImmediate);
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const project = { id: 'one', name: 'Test project' };
-function fixture() {
+function fixture({ isOnline = true } = {}) {
   let cursor = 0, userId = 'a';
-  const slots = [], effects = [], requests = [], waits = [];
+  const slots = [], effects = [], requests = [], waits = [], cacheReads = [], cacheWrites = [];
   const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
   const memo = (factory, deps) => { const i = cursor++; if (!same(slots[i]?.deps, deps)) slots[i] = { deps, value: factory() }; return slots[i].value; };
   const queryProjects = () => { const pending = deferred(); requests.push(pending); return pending.promise; };
   const normalizeProject = value => value;
   const hook = vm.runInNewContext(`${source}\nuseProjectHomeLoading`, {
     setTimeout: callback => waits.push(callback),
+    loadOfflineProjectHome: owner => { const pending = deferred(); cacheReads.push({ owner, ...pending }); return pending.promise; },
+    saveOfflineProjectHome: (owner, projects) => cacheWrites.push({ owner, projects }),
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
       return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useRef: value => { const i = cursor++; return slots[i] ||= { current: value }; },
@@ -26,10 +28,11 @@ function fixture() {
       effects.push(() => { previous?.cleanup?.(); slots[i].cleanup = fn(); });
     } },
   });
-  return { render() { cursor = 0; return hook({ userId, queryProjects, normalizeProject }); },
+  return { render() { cursor = 0; return hook({ userId, isOnline, queryProjects, normalizeProject }); },
     start() { this.render(); effects.splice(0).forEach(fn => fn()); },
     switchUser(value) { userId = value; }, close() { slots.forEach(slot => slot?.cleanup?.()); },
-    requests, waits };
+    setOnline(value) { isOnline = value; },
+    requests, waits, cacheReads, cacheWrites };
 }
 for (const response of [{ data: null, error: { message: 'Failed' } }, { data: null, error: null }, undefined]) {
   test(`failed or missing project result remains a load error after one cold retry: ${JSON.stringify(response)}`, async () => {
@@ -74,4 +77,30 @@ test('account replacement hides former projects immediately and rejects held res
 test('unmount during cold retry delay prevents another request or state publication', async () => {
   const f = fixture(); f.start(); f.requests[0].resolve({ error: { message: 'Failed' } }); await tick();
   f.close(); f.waits.shift()(); await tick(); assert.equal(f.requests.length, 1);
+});
+
+test('a cold offline launch opens the saved list and reconnect refreshes it from Supabase', async () => {
+  const f = fixture({ isOnline: false }); f.start();
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.cacheReads[0].owner, 'a');
+  f.cacheReads[0].resolve([project]); await tick();
+  assert.equal(f.render().projects[0].id, 'one');
+  assert.equal(f.render().loading, false);
+  f.setOnline(true); f.start();
+  assert.equal(f.render().projects.length, 0);
+  f.requests[0].resolve({ data: [] }); await tick();
+  assert.equal(f.render().projects.length, 0);
+  assert.equal(f.cacheWrites[0].projects.length, 0);
+});
+
+test('an offline lookup cannot show the previous account or override a reconnect', async () => {
+  const f = fixture({ isOnline: false }); f.start();
+  f.switchUser('b'); f.start();
+  f.cacheReads[0].resolve([project]); await tick();
+  assert.equal(f.render().projects.length, 0);
+  f.setOnline(true); f.start();
+  f.requests[0].resolve({ data: [{ id: 'online' }] }); await tick();
+  f.cacheReads[1].resolve([project]); await tick();
+  assert.equal(f.render().projects[0].id, 'online');
+  assert.equal(f.cacheWrites[0].owner, 'b');
 });

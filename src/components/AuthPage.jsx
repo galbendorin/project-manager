@@ -218,7 +218,7 @@ export default function AuthPage() {
   const [acceptedLegal, setAcceptedLegal] = useState(false);
 
   const {
-    user,
+    recoveryUser: user,
     loading: authLoading,
     signIn,
     signUp,

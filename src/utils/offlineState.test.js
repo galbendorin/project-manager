@@ -81,6 +81,33 @@ test('buildHouseholdAccessKey scopes remembered access to one account', () => {
   );
 });
 
+test('offline Projects lists only the current owner’s personal projects with saved content', async () => {
+  await withLocalStorage(async storage => {
+    globalThis.window.indexedDB = new IDBFactory();
+    const offline = await freshOfflineState();
+    const personal = { id: 'sample', user_id: 'one', name: 'Network Transformation Sample', is_demo: true };
+    const owned = { id: 'online-only', user_id: 'one' };
+    const org = { id: 'org', user_id: 'one', organization_id: 'team' };
+    const shared = { id: 'shared', user_id: 'two' };
+    const snapshot = id => offline.buildProjectSnapshotKey(id, 'one');
+    for (const project of [personal, org, shared]) offline.writeLocalJson(snapshot(project.id), { tasks: [] });
+    offline.saveOfflineProjectHome('one', [{ ...personal, project_members: [{ member_email: 'fixture@example.test' }] }, owned, org, shared]);
+    const cached = await offline.loadOfflineProjectHome('one');
+    assert.deepEqual(cached.map(project => project.id), ['sample']);
+    assert.equal(cached[0].is_demo, true);
+    assert.equal('project_members' in cached[0], false);
+    storage.removeItem(snapshot(personal.id));
+    assert.deepEqual((await offline.loadOfflineProjectHome('one')).map(project => project.id), ['sample']);
+    assert.deepEqual(await offline.loadOfflineProjectHome('two'), []);
+    offline.saveOfflineProjectHome('one', []);
+    assert.deepEqual(await offline.loadOfflineProjectHome('one'), []);
+    offline.saveOfflineProjectHome('one', [personal]);
+    await offline.clearOfflineDataForUser('one');
+    assert.equal(storage.getItem('pmworkspace:offline:project-home:v1:one'), null);
+    assert.deepEqual(await offline.loadOfflineProjectHome('one'), []);
+  });
+});
+
 test('cached offline user remembers only the minimal verified account identity', async () => {
   await withLocalStorage(async () => {
     assert.equal(saveCachedOfflineUser({
@@ -338,5 +365,68 @@ test('sign-out clears local data immediately even when IndexedDB cannot open', a
     assert.equal(storage.getItem(key), null);
     t.mock.timers.tick(1500);
     await cleaning;
+  });
+});
+
+test('sign-out clears shopping input batches, typed drafts, legacy drafts, and session recipe drafts for leaving user only', async () => {
+  const createMemoryStorage = () => {
+    const store = new Map();
+    return {
+      get length() { return store.size; },
+      key: (index) => Array.from(store.keys())[index] ?? null,
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(String(key), String(value)),
+      removeItem: (key) => store.delete(String(key)),
+    };
+  };
+
+  await withLocalStorage(async (localStorage) => {
+    const previousSessionStorage = globalThis.window.sessionStorage;
+    const sessionStorage = createMemoryStorage();
+    globalThis.window.sessionStorage = sessionStorage;
+    try {
+      const state = await freshOfflineState();
+
+      const leavingKeysLocal = [
+        'pmworkspace:shopping-input-batch:v1:user%2Ba:proj-1',
+        'pmworkspace:shopping-typed-draft:v2:user%2Ba:proj-1',
+        'pmworkspace:shopping-draft:v1:user+a',
+        'pmworkspace:shopping-draft:v1:user%2Ba',
+      ];
+      const keepingKeysLocal = [
+        'pmworkspace:shopping-input-batch:v1:user%2Bb:proj-1',
+        'pmworkspace:shopping-typed-draft:v2:user%2Bb:proj-1',
+        'pmworkspace:shopping-draft:v1:user+b',
+      ];
+      leavingKeysLocal.forEach((key) => localStorage.setItem(key, 'secret-a'));
+      keepingKeysLocal.forEach((key) => localStorage.setItem(key, 'secret-b'));
+
+      const leavingRecipeKey = state.buildNewRecipeDraftStorageKey('user+a');
+      const keepingRecipeKey = state.buildNewRecipeDraftStorageKey('user+b');
+      assert.equal(leavingRecipeKey, 'pmworkspace.mealPlanner.newRecipeDraft.v1:user%2Ba');
+      assert.equal(state.buildNewRecipeDraftStorageKey(''), null);
+
+      sessionStorage.setItem(leavingRecipeKey, JSON.stringify({ formState: { name: 'Secret A Recipe' } }));
+      sessionStorage.setItem(keepingRecipeKey, JSON.stringify({ formState: { name: 'Secret B Recipe' } }));
+      sessionStorage.setItem('pmworkspace.mealPlanner.newRecipeDraft.v1', JSON.stringify({ formState: { name: 'Legacy' } }));
+
+      await state.clearOfflineDataForUser('user+a');
+
+      for (const key of leavingKeysLocal) {
+        assert.equal(localStorage.getItem(key), null, `Expected ${key} to be cleared`);
+      }
+      for (const key of keepingKeysLocal) {
+        assert.equal(localStorage.getItem(key), 'secret-b', `Expected ${key} to stay intact`);
+      }
+      assert.equal(sessionStorage.getItem(leavingRecipeKey), null);
+      assert.equal(sessionStorage.getItem('pmworkspace.mealPlanner.newRecipeDraft.v1'), null);
+      assert.ok(sessionStorage.getItem(keepingRecipeKey));
+    } finally {
+      if (previousSessionStorage === undefined) {
+        delete globalThis.window.sessionStorage;
+      } else {
+        globalThis.window.sessionStorage = previousSessionStorage;
+      }
+    }
   });
 });

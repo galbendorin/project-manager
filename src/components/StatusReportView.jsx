@@ -58,6 +58,7 @@ const PRESETS = [
 ];
 
 const StatusReportView = ({
+  readOnly = false,
   tasks,
   baseline,
   registers,
@@ -223,7 +224,7 @@ const StatusReportView = ({
   }, [registerSignals.issues]);
 
   const ragStyle = RAG_STYLES[statusReport.overallRag] || RAG_STYLES.Green;
-  const handleFieldChange = (key, value) => onUpdateStatusReport(key, value);
+  const handleFieldChange = (key, value) => { if (!readOnly) onUpdateStatusReport(key, value); };
 
   const handleExportAiFile = async (notes = '') => {
     if (!onExportAiReport || aiExporting) return;
@@ -336,7 +337,7 @@ const StatusReportView = ({
               >
                 {aiExporting ? 'Preparing file...' : 'Download AI Report File'}
               </button>
-              {aiConfigured && (
+              {aiConfigured && !readOnly && (
                 <button
                   onClick={() => setShowEmailDigest(true)}
                   className={`font-medium rounded-md border transition-all text-emerald-600 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 ${
@@ -425,7 +426,7 @@ const StatusReportView = ({
         )}
 
         {/* AI Report Generator Panel */}
-        <AiReportPanel
+        {!readOnly && <AiReportPanel
           isConfigured={aiConfigured}
           onOpenSettings={() => setShowAiSettings(true)}
           onGenerate={onGenerateAiReport}
@@ -435,7 +436,7 @@ const StatusReportView = ({
           aiReportsRemaining={aiReportsRemaining}
           aiReportsLimit={aiReportsLimit}
           usePlatformKey={usePlatformKey}
-        />
+        />}
 
         {showAiSettings && (
           <AiSettingsModal
@@ -454,7 +455,7 @@ const StatusReportView = ({
 
         <StatusReportSummaryCards
           isMobile={isMobile}
-          onChangeOverallRag={(rag) => handleFieldChange('overallRag', rag)}
+          onChangeOverallRag={readOnly ? undefined : (rag) => handleFieldChange('overallRag', rag)}
           projectCompletion={projectCompletion}
           ragStyle={ragStyle}
           ragStyles={RAG_STYLES}
@@ -477,6 +478,7 @@ const StatusReportView = ({
             <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Overall Status Narrative</label>
             <textarea
               value={statusReport.overallNarrative}
+              readOnly={readOnly}
               onChange={(e) => handleFieldChange('overallNarrative', e.target.value)}
               placeholder="Describe the current project status, key achievements, and concerns..."
               className="w-full h-28 border border-slate-200 rounded-lg px-3 py-2 text-[12.5px] text-slate-700 outline-none focus:border-indigo-300 resize-none transition-colors"
@@ -486,6 +488,7 @@ const StatusReportView = ({
             <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Additional Notes</label>
             <textarea
               value={statusReport.additionalNotes}
+              readOnly={readOnly}
               onChange={(e) => handleFieldChange('additionalNotes', e.target.value)}
               placeholder="Any other notes, escalations, or decisions needed..."
               className="w-full h-28 border border-slate-200 rounded-lg px-3 py-2 text-[12.5px] text-slate-700 outline-none focus:border-indigo-300 resize-none transition-colors"
@@ -499,6 +502,7 @@ const StatusReportView = ({
             <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Key Deliverables This Period</label>
             <textarea
               value={statusReport.deliverablesThisPeriod}
+              readOnly={readOnly}
               onChange={(e) => handleFieldChange('deliverablesThisPeriod', e.target.value)}
               placeholder="What was delivered or achieved this reporting period..."
               className="w-full h-24 border border-slate-200 rounded-lg px-3 py-2 text-[12.5px] text-slate-700 outline-none focus:border-indigo-300 resize-none transition-colors"
@@ -508,6 +512,7 @@ const StatusReportView = ({
             <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2">Key Deliverables Next Period</label>
             <textarea
               value={statusReport.deliverablesNextPeriod}
+              readOnly={readOnly}
               onChange={(e) => handleFieldChange('deliverablesNextPeriod', e.target.value)}
               placeholder="Planned deliverables and milestones for next period..."
               className="w-full h-24 border border-slate-200 rounded-lg px-3 py-2 text-[12.5px] text-slate-700 outline-none focus:border-indigo-300 resize-none transition-colors"
@@ -543,7 +548,8 @@ const StatusReportView = ({
               )}
               {!isExternalView && <textarea
                 value={statusReport.mainRisks}
-                onChange={(e) => handleFieldChange('mainRisks', e.target.value)}
+                readOnly={readOnly}
+              onChange={(e) => handleFieldChange('mainRisks', e.target.value)}
                 placeholder="Additional risk commentary..."
                 className="w-full h-16 border border-slate-200 rounded-lg px-3 py-2 text-[12.5px] text-slate-700 outline-none focus:border-indigo-300 resize-none transition-colors"
               />}
@@ -570,7 +576,8 @@ const StatusReportView = ({
               )}
               {!isExternalView && <textarea
                 value={statusReport.mainIssues}
-                onChange={(e) => handleFieldChange('mainIssues', e.target.value)}
+                readOnly={readOnly}
+              onChange={(e) => handleFieldChange('mainIssues', e.target.value)}
                 placeholder="Additional issue commentary..."
                 className="w-full h-16 border border-slate-200 rounded-lg px-3 py-2 text-[12.5px] text-slate-700 outline-none focus:border-indigo-300 resize-none transition-colors"
               />}

@@ -17,6 +17,7 @@ const serializeRecovery = (item) => ({
   parentTodoId: item.parentTodoId || null,
   userId: item.userId,
   sourceTodo: item.sourceTodo || null,
+  ...(Array.isArray(item.organizationIds) ? { organizationIds: item.organizationIds } : {}),
   normalizedRecurrence: item.normalizedRecurrence || null,
   nextRecurringDueDate: item.nextRecurringDueDate || '',
   fallbackDate: item.fallbackDate || '',
@@ -45,6 +46,7 @@ export function createTaskCompletionSession({
   let alert = '';
   let listenersAttached = false;
 
+  const organizationWriteGrants = new Map();
   const pending = new Map();
   const projectQueues = new Map();
   const confirmedProjects = new Map();
@@ -129,6 +131,20 @@ export function createTaskCompletionSession({
     }
   };
 
+  const canEditOrganizations = (ids = []) => ids.every(id => organizationWriteGrants.has(id));
+  const isScopeCurrent = scope => Boolean(current && (scope === current || (scope?.accountScope === current && scope.isCurrent())));
+  const getTaskScope = (organizationIds = [], accountScope = current) => {
+    if (!isScopeCurrent(accountScope) || !canEditOrganizations(organizationIds)) return null;
+    if (!organizationIds.length) return accountScope;
+    const grants = organizationIds.map(id => [id, organizationWriteGrants.get(id)]);
+    return Object.freeze({
+      userId: accountScope.userId,
+      accountScope: accountScope.accountScope || accountScope,
+      organizationIds,
+      isCurrent: () => accountScope.isCurrent() && grants.every(([id, grant]) => organizationWriteGrants.get(id) === grant),
+    });
+  };
+
   const buildSnapshot = () => {
     snapshot = Object.freeze({
       userId: current?.userId || null,
@@ -142,7 +158,7 @@ export function createTaskCompletionSession({
         committing: entry.committing,
         userId: entry.scope.userId,
       })),
-      recurringRecoveries: [...recurringRecoveries.values()].map((item) => ({ ...item })),
+      recurringRecoveries: [...recurringRecoveries.values()].filter(item => canEditOrganizations(item.organizationIds)).map(item => ({ ...item })),
       alert,
       todoViewMounted,
     });
@@ -251,6 +267,7 @@ export function createTaskCompletionSession({
   const revoke = ({ clearPersisted = false, userId: targetUserId = null } = {}) => {
     const previousUserId = targetUserId || current?.userId || null;
     current = null;
+    organizationWriteGrants.clear();
     for (const entry of pending.values()) {
       clearEntry(entry);
     }
@@ -289,9 +306,37 @@ export function createTaskCompletionSession({
     return scope;
   };
 
-  const schedule = ({ key, todo, bucketKey, displayIndex = 0, delayMs = 0, commit }) => {
-    const scope = current;
-    if (!scope || !key || typeof commit !== 'function') return false;
+  const setOrganizationMemberships = (userId, memberships) => {
+    if (!current || current.userId !== userId) return;
+    const writable = new Set(memberships.filter(item => ['owner', 'admin', 'member'].includes(item.role)).map(item => item.organizationId));
+    for (const id of organizationWriteGrants.keys()) {
+      if (!writable.has(id)) organizationWriteGrants.delete(id);
+    }
+    for (const id of writable) {
+      if (!organizationWriteGrants.has(id)) organizationWriteGrants.set(id, {});
+    }
+    let changed = false;
+    for (const [key, entry] of pending) {
+      if (entry.scope.isCurrent()) continue;
+      clearEntry(entry);
+      pending.delete(key);
+      changed = true;
+    }
+    for (const [id, record] of recurringRecoveries) {
+      if (canEditOrganizations(record.organizationIds)) continue;
+      recurringRecoveries.delete(id);
+      if (record.parentTodoId) recurringFollowUpIds.delete(record.parentTodoId);
+      changed = true;
+    }
+    if (changed) {
+      detachIfIdle();
+      persistRecoveriesForUser(userId);
+    }
+    if (changed || recurringRecoveries.size) notify();
+  };
+
+  const schedule = ({ key, todo, bucketKey, displayIndex = 0, delayMs = 0, commit, scope = current }) => {
+    if (!isScopeCurrent(scope) || !key || typeof commit !== 'function') return false;
 
     const existing = pending.get(key);
     if (existing) {
@@ -341,7 +386,7 @@ export function createTaskCompletionSession({
   };
 
   const enqueueProjectMutation = (projectId, taskFn, expectedScope = current) => {
-    if (!current || expectedScope !== current || !projectId || typeof taskFn !== 'function') {
+    if (!isScopeCurrent(expectedScope) || !projectId || typeof taskFn !== 'function') {
       return Promise.resolve({ ok: false, cancelled: true });
     }
     const scope = expectedScope;
@@ -369,12 +414,12 @@ export function createTaskCompletionSession({
   };
 
   const setConfirmedProject = (projectId, project, expectedScope = current) => {
-    if (!current || expectedScope !== current || !projectId || !project) return;
+    if (!isScopeCurrent(expectedScope) || !projectId || !project) return;
     confirmedProjects.set(projectId, project);
   };
 
   const syncConfirmedProjects = (projects = [], expectedScope = current) => {
-    if (!current || expectedScope !== current || !Array.isArray(projects)) return;
+    if (!isScopeCurrent(expectedScope) || !Array.isArray(projects)) return;
     for (const project of projects) {
       if (!project?.id) continue;
       const existing = confirmedProjects.get(project.id);
@@ -406,10 +451,10 @@ export function createTaskCompletionSession({
   };
 
   const recordRecurringRecovery = (record, expectedScope = current) => {
-    if (!current || expectedScope !== current || !record?.id) return;
+    if (!isScopeCurrent(expectedScope) || !record?.id) return;
     const ownerId = record.userId || expectedScope?.userId || current.userId;
     recurringRecoveries.set(record.id, {
-      ...serializeRecovery({ ...record, userId: ownerId }),
+      ...serializeRecovery({ ...record, userId: ownerId, organizationIds: expectedScope.organizationIds ?? record.organizationIds }),
       retrying: Boolean(record.retrying),
       retry: typeof record.retry === 'function' ? record.retry : null,
     });
@@ -418,7 +463,7 @@ export function createTaskCompletionSession({
   };
 
   const setRecurringRecoveryRetrying = (id, retrying, expectedScope = current) => {
-    if (!current || expectedScope !== current || !recurringRecoveries.has(id)) return;
+    if (!isScopeCurrent(expectedScope) || !recurringRecoveries.has(id)) return;
     const prev = recurringRecoveries.get(id);
     recurringRecoveries.set(id, { ...prev, retrying: Boolean(retrying) });
     notify();
@@ -458,7 +503,7 @@ export function createTaskCompletionSession({
   };
 
   const setAlert = (message, expectedScope = current) => {
-    if (expectedScope && expectedScope !== current) return;
+    if (expectedScope && !isScopeCurrent(expectedScope)) return;
     const next = String(message || '').trim();
     if (alert === next) return;
     alert = next;
@@ -494,7 +539,7 @@ export function createTaskCompletionSession({
   };
 
   const notifyManualResult = (result, expectedScope = current) => {
-    if (!current || expectedScope !== current || !result) return;
+    if (!isScopeCurrent(expectedScope) || !result) return;
     viewSinks.forEach((sink) => {
       try {
         sink.onManualResult?.(result);
@@ -504,7 +549,7 @@ export function createTaskCompletionSession({
     });
     manualResultListeners.forEach((listener) => {
       try {
-        listener(result, expectedScope);
+        listener(result, expectedScope.accountScope || expectedScope);
       } catch {
         // Ignore subscriber errors during notification.
       }
@@ -520,7 +565,7 @@ export function createTaskCompletionSession({
   };
 
   const notifyProjectConfirmed = (project, expectedScope = current) => {
-    if (!current || expectedScope !== current || !project?.id) return;
+    if (!isScopeCurrent(expectedScope) || !project?.id) return;
     viewSinks.forEach((sink) => {
       try {
         sink.onProjectConfirmed?.(project);
@@ -549,6 +594,8 @@ export function createTaskCompletionSession({
     getSnapshot: () => snapshot,
     subscribe,
     setOwner,
+    setOrganizationMemberships,
+    getTaskScope,
     revoke,
     dispose: revoke,
     schedule,
