@@ -6,6 +6,12 @@ import { useTodoMatrixLayout } from '../hooks/useTodoMatrixLayout';
 import TodoQuadrantPanel from './TodoQuadrantPanel';
 import TaskPlanningControls from './TaskPlanningControls';
 
+const hasActiveTextSelection = () => {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+};
+
 export default function TodoEisenhowerMatrix({
   matrix,
   currentUserId,
@@ -30,6 +36,8 @@ export default function TodoEisenhowerMatrix({
   const [openRows, setOpenRows] = useState(new Set());
   const dragged = useRef(null);
   const pointerDrag = useRef(null);
+  const titlePointer = useRef(null);
+  const [selectableCardKey, setSelectableCardKey] = useState('');
   const [draggingTitle, setDraggingTitle] = useState('');
   const [dropTarget, setDropTarget] = useState("");
   const sections = useRef(new Map());
@@ -187,6 +195,7 @@ export default function TodoEisenhowerMatrix({
                   } = card;
                   const covered = !reference || (matrix.isKeyCovered ? matrix.isKeyCovered(reference.task_key) : true);
                   const saving = Boolean(matrix.pending[reference?.task_key]);
+                  const cardKey = `${todo.projectId || "personal"}:${todo._id}`;
                   const canMove =
                     !isExternalView && canPlanTodo(todo) &&
                     !matrix.offline &&
@@ -196,10 +205,10 @@ export default function TodoEisenhowerMatrix({
                     !saving;
                   return (
                     <article
-                      key={`${todo.projectId || "personal"}:${todo._id}`}
+                      key={cardKey}
                       className="task-matrix-card"
-                      draggable={!isMobile && canMove}
-                      onPointerDown={(event) => { if (!isMobile && canMove && !event.target.closest('button,input,select,textarea,a,summary')) startPointerDrag(event, todo); }}
+                      draggable={!isMobile && canMove && selectableCardKey !== cardKey}
+                      onPointerDown={(event) => { if (!isMobile && canMove && !event.target.closest('button,input,select,textarea,a,summary,.task-matrix-title')) startPointerDrag(event, todo); }}
                       onPointerMove={updatePointerDrag}
                       onPointerUp={finishPointerDrag}
                       onPointerCancel={cancelDrag}
@@ -210,7 +219,49 @@ export default function TodoEisenhowerMatrix({
                       <div className="task-matrix-row">
                         {canMove ? <button type="button" draggable={false} style={{ touchAction: 'none' }} onPointerDown={event => startPointerDrag(event,todo)} onPointerMove={updatePointerDrag} onPointerUp={finishPointerDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} aria-label={`Drag ${todo.title} to a quadrant`} title="Drag to a quadrant" className="task-matrix-handle">⠿</button> : <span aria-hidden="true" />}
                         {!isExternalView && canEditTodo(todo) ? <button type="button" aria-label={completing ? `Undo completion for ${todo.title}` : `Complete ${todo.title}`} onClick={() => handleCompleteTodo(todo,`matrix:${q.id}`,0)} className="task-matrix-complete">{completing ? '↶' : <span aria-hidden="true" />}</button> : <span />}
-                        <button type="button" onClick={() => onOpenTodo(todo)} title={todo.title || 'Untitled'} aria-describedby={`matrix-info-${todo.projectId || 'personal'}-${todo._id}`} className={`task-matrix-title ${completing ? 'line-through' : ''}`}>{todo.title || 'Untitled'}</button>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          draggable={false}
+                          onMouseEnter={() => setSelectableCardKey(cardKey)}
+                          onMouseLeave={(event) => {
+                            if ((event.buttons & 1) === 0) {
+                              setSelectableCardKey((current) => (current === cardKey ? '' : current));
+                            }
+                          }}
+                          onPointerDown={(event) => {
+                            if (event.button !== 0 && event.pointerType === 'mouse') return;
+                            setSelectableCardKey(cardKey);
+                            titlePointer.current = {
+                              key: cardKey,
+                              x: event.clientX ?? 0,
+                              y: event.clientY ?? 0,
+                              hadSelection: hasActiveTextSelection(),
+                            };
+                          }}
+                          onClick={(event) => {
+                            const down = titlePointer.current;
+                            titlePointer.current = null;
+                            if (hasActiveTextSelection()) return;
+                            if (down?.key === cardKey) {
+                              const dx = (event?.clientX ?? down.x) - down.x;
+                              const dy = (event?.clientY ?? down.y) - down.y;
+                              if (down.hadSelection || Math.hypot(dx, dy) > 4) return;
+                            }
+                            onOpenTodo(todo);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              onOpenTodo(todo);
+                            }
+                          }}
+                          title={todo.title || 'Untitled'}
+                          aria-describedby={`matrix-info-${todo.projectId || 'personal'}-${todo._id}`}
+                          className={`task-matrix-title ${completing ? 'line-through' : ''}`}
+                        >
+                          <span className="task-matrix-title-text">{todo.title || 'Untitled'}</span>
+                        </div>
                         <div className="task-matrix-secondary"><span className="task-matrix-project" title={todo.projectName || 'Other'}>{todo.projectName || 'Other'}</span>
                         <div className="task-matrix-meta">
                           <span className={overdue ? 'task-overdue' : ''} title={deadlineDescription(todo,today)}>{todo.dueDate ? `${new Date(`${todo.dueDate}T12:00:00`).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}${overdue ? ' · Overdue' : dueToday ? ' · Today' : ''}` : 'No deadline'}</span>
