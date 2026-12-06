@@ -1106,8 +1106,8 @@ test('marking Done finishes saving dirty title and description edits first and b
 
   try {
     // Open detail dialog for task.
-    const titleButton = root.root.findByType(Matrix).findAllByType('button')
-      .find((b) => b.children.includes('Initial title'));
+    const titleButton = root.root.findByType(Matrix)
+      .findAll((n) => n.props?.role === 'button' && n.props?.title === 'Initial title')[0];
     await act(async () => {
       titleButton.props.onClick();
     });
@@ -1171,8 +1171,8 @@ test('marking Done finishes saving dirty title and description edits first and b
       closeDialogBtn().props.onClick();
     });
 
-    const nextOpenTitleBtn = root.root.findByType(Matrix).findAllByType('button')
-      .find((b) => b.children.includes('Confirmed edited title'));
+    const nextOpenTitleBtn = root.root.findByType(Matrix)
+      .findAll((n) => n.props?.role === 'button' && n.props?.title === 'Confirmed edited title')[0];
     await act(async () => {
       nextOpenTitleBtn.props.onClick();
     });
@@ -1757,8 +1757,8 @@ test('overlapping full priority reload stays full and Refresh tasks reloads cach
       )
     );
 
-    const openTaskAButton = viewRoot.root.findByType(Matrix).findAllByType('button')
-      .find((b) => b.children.includes('Task A'));
+    const openTaskAButton = viewRoot.root.findByType(Matrix)
+      .findAll((n) => n.props?.role === 'button' && n.props?.title === 'Task A')[0];
     await act(async () => {
       openTaskAButton.props.onClick();
     });

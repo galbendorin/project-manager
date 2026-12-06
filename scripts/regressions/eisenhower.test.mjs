@@ -455,3 +455,121 @@ test("offline retains confirmed priorities, refuses moves and reloads on reconne
     assert.equal(events.size, 0);
   }
 });
+
+test("Matrix task title allows text selection without opening or dragging while single click and keyboard still open", async () => {
+  let selectionText = "";
+  let openedCount = 0;
+  let dragStarts = 0;
+  const crmTodo = {
+    ...todo,
+    title: "Complete task 123857 in CRM",
+  };
+  const selection = {
+    get isCollapsed() {
+      return selectionText.length === 0;
+    },
+    toString() {
+      return selectionText;
+    },
+  };
+  const window = {
+    getSelection: () => selection,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const f = await fixture(() => ({
+    data: [{ ...preference, manual_quadrant: "not_urgent_important" }],
+    count: 1,
+    error: null,
+  }), { window });
+  let root;
+  try {
+    await f.hook.update({ ...props, todos: [crmTodo] });
+    const Component = (await f.load("src/components/TodoEisenhowerMatrix.jsx")).default;
+    await act(async () => {
+      root = create(React.createElement(Component, {
+        matrix: f.hook.value,
+        currentUserId: user,
+        today: props.today,
+        isMobile: false,
+        isExternalView: false,
+        onOpenTodo: () => { openedCount += 1; },
+        handleCompleteTodo() {},
+      }));
+    });
+    const card = () => root.root.findByType("article");
+    const titleControl = () => root.root.findByProps({ className: "task-matrix-title " });
+    const titleText = () => root.root.findByProps({ className: "task-matrix-title-text" });
+
+    assert.equal(titleText().children.join(""), "Complete task 123857 in CRM");
+    assert.equal(card().props.draggable, true);
+
+    // Hovering/pressing the title disables native card drag so text can be highlighted.
+    await act(async () => {
+      titleControl().props.onMouseEnter();
+    });
+    assert.equal(card().props.draggable, false);
+    assert.equal(titleControl().props.draggable, false);
+
+    // Card pointerDown ignores events originating inside .task-matrix-title.
+    let pointerCaptured = false;
+    await act(async () => {
+      card().props.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        target: { closest: (selector) => selector.includes(".task-matrix-title") ? titleControl() : null },
+        preventDefault() {},
+        currentTarget: { setPointerCapture() { pointerCaptured = true; } },
+      });
+    });
+    assert.equal(pointerCaptured, false);
+
+    // Drag-selecting a substring suppresses onOpenTodo.
+    await act(async () => {
+      titleControl().props.onPointerDown({ button: 0, pointerType: "mouse", clientX: 40, clientY: 16 });
+      selectionText = "123857";
+      titleControl().props.onClick({ clientX: 98, clientY: 16 });
+    });
+    assert.equal(openedCount, 0);
+
+    // Leaving with no mouse button pressed restores card drag.
+    await act(async () => {
+      titleControl().props.onMouseLeave({ buttons: 0 });
+    });
+    assert.equal(card().props.draggable, true);
+
+    // Clicking once to clear an active selection does not open the task.
+    await act(async () => {
+      titleControl().props.onPointerDown({ button: 0, pointerType: "mouse", clientX: 50, clientY: 16 });
+      selectionText = "";
+      titleControl().props.onClick({ clientX: 50, clientY: 16 });
+    });
+    assert.equal(openedCount, 0);
+
+    // Plain single click (no selection, <= 4px movement) and keyboard Enter/Space open the task.
+    await act(async () => {
+      titleControl().props.onPointerDown({ button: 0, pointerType: "mouse", clientX: 50, clientY: 16 });
+      titleControl().props.onClick({ clientX: 51, clientY: 16 });
+    });
+    assert.equal(openedCount, 1);
+
+    await act(async () => {
+      titleControl().props.onKeyDown({ key: "Enter", preventDefault() {} });
+      titleControl().props.onKeyDown({ key: " ", preventDefault() {} });
+    });
+    assert.equal(openedCount, 3);
+
+    // Non-title card drag remains intact.
+    await act(async () => {
+      card().props.onDragStart({
+        preventDefault() {},
+        dataTransfer: { setData() { dragStarts += 1; }, effectAllowed: "" },
+      });
+    });
+    assert.equal(dragStarts, 1);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await f.hook.close();
+  }
+});

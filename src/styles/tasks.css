@@ -133,7 +133,9 @@
 .task-quadrant footer :is(button,[role="separator"]) {min-height:44px;font-size:12px}
 .task-matrix-card {border-bottom:1px solid var(--task-border);min-width:0;background:var(--task-surface)}
 .task-matrix-row {display:grid;grid-template-columns:26px 32px minmax(70px,1fr) minmax(40px,70px) auto 32px;align-items:center;gap:5px;min-height:50px;padding:3px 0}
-.task-matrix-title {min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;font-weight:500;min-height:40px;color:var(--task-ink)}
+.task-matrix-title {display:flex;align-items:center;min-width:0;text-align:left;font-size:14px;font-weight:500;min-height:40px;color:var(--task-ink);cursor:pointer;border-radius:6px}
+.task-matrix-title:focus-visible {outline:2px solid var(--task-blue);outline-offset:2px}
+.task-matrix-title-text {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:text;-webkit-user-select:text;cursor:text}
 .task-matrix-project {font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--task-muted)}
 .task-matrix-meta {display:flex;align-items:center;justify-content:flex-end;gap:5px;font-size:12px;white-space:nowrap;color:var(--task-muted)}
 .task-overdue {color:var(--task-red)!important;font-weight:600}
