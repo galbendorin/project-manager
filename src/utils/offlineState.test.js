@@ -81,6 +81,33 @@ test('buildHouseholdAccessKey scopes remembered access to one account', () => {
   );
 });
 
+test('offline Projects lists only the current owner’s personal projects with saved content', async () => {
+  await withLocalStorage(async storage => {
+    globalThis.window.indexedDB = new IDBFactory();
+    const offline = await freshOfflineState();
+    const personal = { id: 'sample', user_id: 'one', name: 'Network Transformation Sample', is_demo: true };
+    const owned = { id: 'online-only', user_id: 'one' };
+    const org = { id: 'org', user_id: 'one', organization_id: 'team' };
+    const shared = { id: 'shared', user_id: 'two' };
+    const snapshot = id => offline.buildProjectSnapshotKey(id, 'one');
+    for (const project of [personal, org, shared]) offline.writeLocalJson(snapshot(project.id), { tasks: [] });
+    offline.saveOfflineProjectHome('one', [{ ...personal, project_members: [{ member_email: 'fixture@example.test' }] }, owned, org, shared]);
+    const cached = await offline.loadOfflineProjectHome('one');
+    assert.deepEqual(cached.map(project => project.id), ['sample']);
+    assert.equal(cached[0].is_demo, true);
+    assert.equal('project_members' in cached[0], false);
+    storage.removeItem(snapshot(personal.id));
+    assert.deepEqual((await offline.loadOfflineProjectHome('one')).map(project => project.id), ['sample']);
+    assert.deepEqual(await offline.loadOfflineProjectHome('two'), []);
+    offline.saveOfflineProjectHome('one', []);
+    assert.deepEqual(await offline.loadOfflineProjectHome('one'), []);
+    offline.saveOfflineProjectHome('one', [personal]);
+    await offline.clearOfflineDataForUser('one');
+    assert.equal(storage.getItem('pmworkspace:offline:project-home:v1:one'), null);
+    assert.deepEqual(await offline.loadOfflineProjectHome('one'), []);
+  });
+});
+
 test('cached offline user remembers only the minimal verified account identity', async () => {
   await withLocalStorage(async () => {
     assert.equal(saveCachedOfflineUser({

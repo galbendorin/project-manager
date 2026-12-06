@@ -1,4 +1,5 @@
 const PROJECT_SNAPSHOT_PREFIX = 'pmworkspace:offline:project:v1';
+const PROJECT_HOME_PREFIX = 'pmworkspace:offline:project-home:v1';
 const SHOPPING_OFFLINE_PREFIX = 'pmworkspace:shopping-offline:v1';
 const TIMESHEET_OFFLINE_PREFIX = 'pmworkspace:timesheet-offline:v1';
 const ITIL_QUIZ_PREFIX = 'pmworkspace:itil-foundation-quiz';
@@ -211,6 +212,33 @@ export const buildProjectSnapshotKey = (projectId, userId = 'anon') => (
   `${PROJECT_SNAPSHOT_PREFIX}:${userId}:${projectId}`
 );
 
+const projectHomeKey = userId => `${PROJECT_HOME_PREFIX}:${encodeURIComponent(userId)}`;
+const isOwnedPersonalProject = (project, userId) => (
+  Boolean(project?.id && project.user_id === userId && !project.organization_id)
+);
+
+export const saveOfflineProjectHome = (userId, projects) => {
+  if (!userId) return;
+  const summaries = projects.filter(project => isOwnedPersonalProject(project, userId))
+    .map(({ id, user_id, name, is_demo, created_at, updated_at }) => ({
+      id, user_id, name, is_demo, created_at, updated_at, organization_id: null,
+    }));
+  writeLocalJson(projectHomeKey(userId), summaries);
+};
+
+export const loadOfflineProjectHome = async (userId) => {
+  if (!userId) return [];
+  const summaries = await readOfflineJson(projectHomeKey(userId), []);
+  if (!Array.isArray(summaries) || !summaries.length) return [];
+
+  const keys = new Set(await runOfflineTransaction('readonly', store => store.getAllKeys(), []));
+  return summaries.filter(project => {
+    if (!isOwnedPersonalProject(project, userId)) return false;
+    const key = buildProjectSnapshotKey(project.id, userId);
+    return keys.has(key) || Boolean(readLocalJson(key, null));
+  });
+};
+
 export const buildHouseholdAccessKey = (userId = 'anon') => (
   `${HOUSEHOLD_ACCESS_PREFIX}:${userId}`
 );
@@ -292,6 +320,7 @@ export const shouldClearUserOfflineKey = (key, userId) => {
 
   const encodedUserId = encodeURIComponent(normalizedUserId);
   return normalizedKey.startsWith(`${PROJECT_SNAPSHOT_PREFIX}:${normalizedUserId}:`)
+    || normalizedKey === projectHomeKey(normalizedUserId)
     || normalizedKey === `pmworkspace:last-project:v1:${encodedUserId}`
     || normalizedKey === `${SHOPPING_OFFLINE_PREFIX}:${normalizedUserId}`
     || normalizedKey === `${TIMESHEET_OFFLINE_PREFIX}:${normalizedUserId}`
