@@ -21,6 +21,11 @@ function sessionClaims(session) {
 
 export const hasAal2Session = session => sessionClaims(session).aal === 'aal2';
 
+export function isSessionTokenExpired(session, nowMs = Date.now(), marginMs = 30_000) {
+  const { exp } = sessionClaims(session);
+  return typeof exp === 'number' && Number.isFinite(exp) && exp * 1000 <= nowMs + marginMs;
+}
+
 export function sameMfaSession(left, right) {
   if (!left || !right) return false;
   if (left === right) return true;

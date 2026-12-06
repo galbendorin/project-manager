@@ -5,7 +5,8 @@ import { clearDeletedAccountShoppingJournal } from '../utils/shoppingCreateJourn
 import { accountDeletedByStorageEvent, publishAccountDeletion } from '../utils/deletionAttemptNotice';
 import { startAuthBootstrap } from '../utils/authBootstrap';
 import {
-  checkMfaChallengeRequired, getMfaInspectionKey, hasAal2Session, hasVerifiedMfaFactor, verifiedTotpFactors, verifyTotpCode,
+  checkMfaChallengeRequired, getMfaInspectionKey, hasAal2Session, hasVerifiedMfaFactor, isSessionTokenExpired,
+  verifiedTotpFactors, verifyTotpCode,
 } from '../utils/authMfa';
 import { createShoppingDraftOwner } from '../utils/shoppingDraftOwner';
 import { createTaskCompletionSession } from '../utils/taskCompletionSession';
@@ -98,6 +99,7 @@ export const AuthProvider = ({ children }) => {
   const [mfaGate, setMfaGate] = useState(openMfaGate);
   const mfaActions = useRef(null);
   const authEpochRef = useRef(0);
+  const pendingSignOutCleanupRef = useRef(null);
   const [accountDeletionNotice, setAccountDeletionNotice] = useState(null);
   const deletedUsersRef = useRef(new Set());
   const activeUserIdRef = useRef(initialOfflineUser?.id || null);
@@ -283,7 +285,14 @@ export const AuthProvider = ({ children }) => {
         verified || gate.status !== 'open' || hasVerifiedMfaFactor(session)
       ));
       if (recoveryRef.current) hideWorkspace();
-      if (browserStartsOffline() && needsInspection && !recoveryRef.current) {
+      if (browserStartsOffline() && needsInspection) {
+        if (recoveryRef.current) {
+          cancelCheck();
+          inspectionKey = null;
+          updateGate({ status: 'unavailable', factors: verifiedTotpFactors(sessionUser.factors) });
+          finishBootstrap();
+          return;
+        }
         // Only a previously admitted, matching identity may use offline data.
         resetInspection();
         const cachedUser = cachedOfflineUserRef.current || loadCachedOfflineUser();
@@ -342,11 +351,62 @@ export const AuthProvider = ({ children }) => {
       });
     };
 
+    const reloadLiveSession = ({ force = false, showChecking = false } = {}) => {
+      const epoch = authEpochRef.current;
+      let reloadVersion = null;
+      const factors = gate.factors?.length
+        ? gate.factors
+        : verifiedTotpFactors(observedSession?.user?.factors);
+      if (showChecking) {
+        cancelCheck();
+        reloadVersion = checkVersion;
+        inspectionKey = null;
+        updateGate({ status: 'checking', factors });
+        timeout = setTimeout(() => {
+          if (!isActive || reloadVersion !== checkVersion || epoch !== authEpochRef.current) return;
+          cancelCheck();
+          updateGate({ status: 'unavailable', factors });
+        }, 8000);
+      }
+      void Promise.resolve()
+        .then(() => supabase.auth.getSession())
+        .then(({ data, error }) => {
+          if (!isActive || epoch !== authEpochRef.current) return;
+          if (reloadVersion !== null && reloadVersion !== checkVersion) return;
+          if (showChecking) cancelCheck();
+          if (error) {
+            if (showChecking) updateGate({ status: 'unavailable', factors });
+            return;
+          }
+          if (!data?.session) {
+            applySession(null);
+            return;
+          }
+          applySession(data.session, { force, acceptInvites: true });
+        })
+        .catch(() => {
+          if (!isActive || epoch !== authEpochRef.current) return;
+          if (reloadVersion !== null && reloadVersion !== checkVersion) return;
+          if (showChecking) {
+            cancelCheck();
+            updateGate({ status: 'unavailable', factors });
+          }
+        });
+    };
+
     mfaActions.current = {
       userId: () => observedId,
       reset: () => { observedSession = null; observedId = null; authEpochRef.current += 1; resetInspection(); },
       refresh: () => {
-        if (observedSession) applySession(observedSession, { force: true, acceptInvites: true });
+        if (browserStartsOffline()) {
+          if (observedSession) applySession(observedSession, { force: true, acceptInvites: false });
+          return;
+        }
+        if (!observedSession || isSessionTokenExpired(observedSession)) {
+          reloadLiveSession({ force: true, showChecking: true });
+          return;
+        }
+        applySession(observedSession, { force: true, acceptInvites: true });
       },
       verify: async (factorId, code) => {
         if (verifying || browserStartsOffline() || gate.status !== 'required' || !gate.factors.some(factor => factor.id === factorId)) {
@@ -369,15 +429,16 @@ export const AuthProvider = ({ children }) => {
     };
 
     const handleConnectivity = () => {
-      if (observedSession?.access_token) {
-        applySession(observedSession, { force: true, acceptInvites: !browserStartsOffline() });
-      } else if (!browserStartsOffline() && activeUserIdRef.current) {
-        const epoch = authEpochRef.current;
-        void supabase.auth.getSession().then(({ data, error }) => {
-          if (isActive && epoch === authEpochRef.current && !observedSession && !error && data?.session) {
-            applySession(data.session, { acceptInvites: true });
-          }
-        }).catch(() => {});
+      if (browserStartsOffline()) {
+        if (observedSession?.access_token) {
+          applySession(observedSession, { force: true, acceptInvites: false });
+        }
+        return;
+      }
+      if (observedSession?.access_token && !isSessionTokenExpired(observedSession)) {
+        applySession(observedSession, { force: true, acceptInvites: true });
+      } else if (observedSession?.access_token || activeUserIdRef.current) {
+        reloadLiveSession({ force: true, showChecking: false });
       }
     };
     if (typeof window !== 'undefined') {
@@ -417,12 +478,17 @@ export const AuthProvider = ({ children }) => {
         // React can batch a subsequent sign-in to the same account.
         if (event === 'SIGNED_OUT') {
           mfaActions.current.reset();
-          taskCompletionSessionRef.current.revoke({ clearPersisted: true });
+          taskCompletionSessionRef.current.revoke({ clearPersisted: true, userId: previousUserId });
           hideWorkspace();
           cachedOfflineUserRef.current = null;
           setRecoveryMode(false);
           clearRecoveryUrl();
-          void clearSignedOutDeviceState(previousUserId);
+          const cleanupPromise = clearSignedOutDeviceState(previousUserId);
+          const pending = { userId: previousUserId, promise: cleanupPromise };
+          pendingSignOutCleanupRef.current = pending;
+          void cleanupPromise.catch(() => {}).finally(() => {
+            if (pendingSignOutCleanupRef.current === pending) pendingSignOutCleanupRef.current = null;
+          });
           finishBootstrap();
           return;
         }
@@ -500,7 +566,15 @@ export const AuthProvider = ({ children }) => {
     const signingOutScope = shoppingDraftOwnerRef.current.getScope();
     taskCompletionSessionRef.current.revoke();
     const { error } = await supabase.auth.signOut();
-    if (epoch !== authEpochRef.current) return { error };
+    if (epoch !== authEpochRef.current) {
+      if (!error) {
+        const pendingCleanup = pendingSignOutCleanupRef.current;
+        if (pendingCleanup && (!signedOutUserId || pendingCleanup.userId === signedOutUserId)) {
+          await pendingCleanup.promise.catch(() => {});
+        }
+      }
+      return { error };
+    }
     if (error && activeUserIdRef.current && taskCompletionSessionRef.current.getScope() === null) {
       taskCompletionSessionRef.current.setOwner(activeUserIdRef.current);
     } else if (!error) {

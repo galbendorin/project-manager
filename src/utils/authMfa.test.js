@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createClient } from '@supabase/supabase-js';
 import {
   checkMfaChallengeRequired, createAuthSessionStorage, disableTotpFactor, getMfaErrorMessage, getMfaInspectionKey, guardMfaVerificationFetch,
-  isTotpCode, listVerifiedTotpFactors, startTotpEnrollment, verifyTotpCode,
+  isSessionTokenExpired, isTotpCode, listVerifiedTotpFactors, startTotpEnrollment, verifyTotpCode,
 } from './authMfa.js';
 
 const session = { access_token: 'fixture-token', user: { id: 'a' } };
@@ -170,4 +170,17 @@ test('the installed SDK and guard share the writable-storage fallback and protec
   assert.equal(requestedVerification,true);
   assert.ok(result.error);
   assert.deepEqual(JSON.parse(storage.getItem(key)), replacement);
+});
+
+const jwtWithExp = exp => `header.${Buffer.from(JSON.stringify({ sub: 'a', session_id: 's', aal: 'aal1', exp })).toString('base64url')}.signature`;
+
+test('isSessionTokenExpired checks exp claim against margin and ignores non-exp or malformed tokens', () => {
+  const nowMs = 1_700_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  assert.equal(isSessionTokenExpired({ access_token: jwtWithExp(nowSec - 10) }, nowMs), true);
+  assert.equal(isSessionTokenExpired({ access_token: jwtWithExp(nowSec + 20) }, nowMs, 30_000), true);
+  assert.equal(isSessionTokenExpired({ access_token: jwtWithExp(nowSec + 120) }, nowMs, 30_000), false);
+  assert.equal(isSessionTokenExpired({ access_token: token('a', 's', 'aal1') }, nowMs), false);
+  assert.equal(isSessionTokenExpired({ access_token: 'not-a-jwt' }, nowMs), false);
+  assert.equal(isSessionTokenExpired(null, nowMs), false);
 });
