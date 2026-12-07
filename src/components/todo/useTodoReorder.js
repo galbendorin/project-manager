@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { getTodoSectionDefaultDueDate } from '../../utils/todoCalendarSections';
+import { matrixPriorityForTask } from '../../utils/todoEisenhower';
 import {
   calculateTodoReorderPosition,
   canReorderTodo as canReorderTodoItem,
@@ -12,7 +13,9 @@ export function useTodoReorder({
   isExternalView,
   moveCardToPosition,
   onUpdateTodo,
+  preferences = {},
   scope,
+  today,
 }) {
   const [todoDragState, setTodoDragState] = useState({ todo: null, sourceBucketKey: '', target: null });
 
@@ -38,17 +41,25 @@ export function useTodoReorder({
     const adjustedTargetIndex = sourceBucketKey === targetBucketKey && sourceIndex >= 0 && sourceIndex < targetIndex
       ? Math.max(0, targetIndex - 1)
       : targetIndex;
-    const projectItems = itemsWithoutDragged.filter((item) => (item.projectId || null) === (todo.projectId || null));
-    const projectTargetIndex = itemsWithoutDragged.slice(0, adjustedTargetIndex)
-      .filter((item) => (item.projectId || null) === (todo.projectId || null)).length;
-    const nextPosition = calculateTodoReorderPosition(projectItems, projectTargetIndex);
-    const nextDueDate = getTodoSectionDefaultDueDate(targetBucketKey);
+    const nextDueDate = sourceBucketKey === targetBucketKey
+      ? (todo.dueDate || '')
+      : getTodoSectionDefaultDueDate(targetBucketKey, today);
+    const todoRank = matrixPriorityForTask(todo, preferences).rank;
+    const sameGroupItems = itemsWithoutDragged.filter((item) => (
+      (item.dueDate || '') === nextDueDate
+      && matrixPriorityForTask(item, preferences).rank === todoRank
+    ));
+    const groupTargetIndex = itemsWithoutDragged.slice(0, adjustedTargetIndex).filter((item) => (
+      (item.dueDate || '') === nextDueDate
+      && matrixPriorityForTask(item, preferences).rank === todoRank
+    )).length;
+    const nextPosition = calculateTodoReorderPosition(sameGroupItems, groupTargetIndex);
 
-    if (!todo.isDerived && (todo.dueDate || '') !== nextDueDate) {
+    if (!todo.isDerived && sourceBucketKey !== targetBucketKey && (todo.dueDate || '') !== nextDueDate) {
       await handleUpdateTodo(todo._id, 'dueDate', nextDueDate);
     }
     await moveCardToPosition(todo, nextPosition);
-  }, [bucketSections, canDragReorderTodo, handleUpdateTodo, moveCardToPosition]);
+  }, [bucketSections, canDragReorderTodo, handleUpdateTodo, moveCardToPosition, preferences, today]);
 
   const getFlattenedReorderItems = useCallback(() => (
     bucketSections.flatMap((bucket) => (
@@ -68,10 +79,11 @@ export function useTodoReorder({
     const targetIndex = currentIndex + direction;
     if (targetIndex < 0 || targetIndex >= items.length) return false;
     if (items[targetIndex]?.bucketKey === items[currentIndex]?.bucketKey
-      && (items[targetIndex]?.item.projectId || null) !== (todo.projectId || null)) return false;
+      && ((items[targetIndex]?.item.dueDate || '') !== (todo.dueDate || '')
+        || matrixPriorityForTask(items[targetIndex]?.item, preferences).rank !== matrixPriorityForTask(todo, preferences).rank)) return false;
     if (todo.isDerived && items[targetIndex]?.bucketKey !== items[currentIndex]?.bucketKey) return false;
     return true;
-  }, [canDragReorderTodo, getFlattenedReorderItems]);
+  }, [canDragReorderTodo, getFlattenedReorderItems, preferences]);
 
   const handleTodoReorderMove = useCallback(async (todo, sourceBucketKey, displayIndex, direction) => {
     if (!canMoveTodoByOffset(todo, direction)) return;

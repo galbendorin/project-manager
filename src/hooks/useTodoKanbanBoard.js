@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { compareTodoDateAndImportance } from '../utils/todoEisenhower';
 
 const DEFAULT_KANBAN_COLUMNS = [
   { title: 'To do', position: 0 },
@@ -85,6 +86,7 @@ export function useTodoKanbanBoard({
   isExternalView,
   onAddTodo,
   onUpdateTodo,
+  preferences = {},
   scope,
   visibleOpenTodos,
 }) {
@@ -225,7 +227,11 @@ export function useTodoKanbanBoard({
     if (normalizedColumns.length === 0) return [];
 
     const firstColumnId = normalizedColumns[0]?.id || null;
-    const todosWithBoardMeta = projectKanbanTodos.map((todo, index) => {
+    const orderedProjectTodos = [...projectKanbanTodos].sort((left, right) => (
+      compareTodoDateAndImportance(left, right, preferences)
+      || String(left.title || '').localeCompare(String(right.title || ''))
+    ));
+    const todosWithBoardMeta = orderedProjectTodos.map((todo, index) => {
       const cardKey = buildTodoCardKey(todo);
       const override = cardOverrides[cardKey];
       const fallbackPosition = (index + 1) * 1024;
@@ -270,7 +276,7 @@ export function useTodoKanbanBoard({
         }),
       };
     });
-  }, [cardOverrides, projectKanbanTodos, normalizedColumns]);
+  }, [cardOverrides, normalizedColumns, preferences, projectKanbanTodos]);
 
   const createCardInColumn = useCallback(async (columnId, title) => {
     const trimmedTitle = String(title || '').trim();

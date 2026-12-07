@@ -1,6 +1,6 @@
 import React from 'react';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { taskViewIdentity } from '../utils/todoEisenhower';
+import { matrixPriorityForTask, taskViewIdentity } from '../utils/todoEisenhower';
 import { formatDate } from '../utils/helpers';
 import TaskRecurrenceIndicator from './TaskRecurrenceIndicator';
 import { IconArrowDown, IconArrowUp } from './Icons';
@@ -96,8 +96,10 @@ const TodoBoardCard = ({
   handleCompleteTodo,
   getChecklistSummary,
   isExternalView,
+  matrixPreferences = {},
 }) => {
   const isCompleted = todo.status === 'Done';
+  const priority = !isExternalView ? matrixPriorityForTask(todo, matrixPreferences) : null;
   const isPendingCompletion = Object.prototype.hasOwnProperty.call(pendingCompletedTodos, taskViewIdentity(todo));
   const canDelete = !isExternalView && canEditTodo(todo) && !todo.isDerived && todo.status !== 'Done';
   const canDragTodo = canEditTodo(todo) && typeof canReorderTodo === 'function' && canReorderTodo(todo);
@@ -176,6 +178,15 @@ const TodoBoardCard = ({
             ) : null}
 
             <div className="task-list-meta mt-1.5 flex flex-wrap items-center gap-1.5">
+              {priority ? (
+                <span
+                  className="task-priority-badge"
+                  data-matrix-quadrant={priority.id}
+                  title={`Matrix priority: ${priority.title} (${priority.label})`}
+                >
+                  {priority.title}
+                </span>
+              ) : null}
               <span title={`Project: ${todo.projectName || 'Other / no project'}`}>{todo.projectName || 'Other / no project'}</span>
               {isPendingCompletion || (todo.status && todo.status !== 'Open') ? (
                 <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[8px] font-semibold ${statusClass(todo.status)}`}>
@@ -252,6 +263,7 @@ export default function TodoBoardView({
   getChecklistSummary,
   handleQuickAddSubmit,
   isExternalView,
+  matrixPreferences = {},
   onDeleteTodo,
   onReorderDragEnd,
   onReorderDragOver,
@@ -359,6 +371,7 @@ export default function TodoBoardView({
                         handleCompleteTodo={handleCompleteTodo}
                         getChecklistSummary={getChecklistSummary}
                         isExternalView={isExternalView}
+                        matrixPreferences={matrixPreferences}
                         onDeleteTodo={onDeleteTodo}
                         onDragEnd={onReorderDragEnd}
                         onDragOverTodo={(event) => handleItemDragOver(event, bucket.key, displayIndex)}

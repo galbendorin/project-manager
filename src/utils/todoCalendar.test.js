@@ -32,3 +32,21 @@ test('snapshots detect time-only changes at the same personal day', () => {
   assert.equal(matchesPreferenceSnapshot(preference, preferenceSnapshot(preference)), true);
   assert.equal(matchesPreferenceSnapshot({ ...preference, planned_start_minute: 630 }, preferenceSnapshot(preference)), false);
 });
+test('calendar pool orders same-day tasks by Matrix importance across projects', () => {
+  const doNow = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const optional = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const handleSoon = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const progress = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const todos = [
+    { _id: optional, title: 'Optional Alpha', projectId: 'a', projectName: 'Alpha', status: 'Open', dueDate: '2026-10-14' },
+    { _id: handleSoon, title: 'Handle Soon Beta', projectId: 'b', projectName: 'Beta', status: 'Open', dueDate: '2026-10-14' },
+    { _id: progress, title: 'Default Progress', projectId: 'z', projectName: 'Zebra', status: 'Open', dueDate: '2026-10-14' },
+    { _id: doNow, title: 'Do Now Other', projectName: 'Other', status: 'Open', dueDate: '2026-10-14' },
+  ];
+  const entries = calendarEntries(todos, {
+    [`manual:${doNow}`]: { manual_quadrant: 'urgent_important' },
+    [`manual:${handleSoon}`]: { manual_quadrant: 'urgent_not_important' },
+    [`manual:${optional}`]: { manual_quadrant: 'not_urgent_not_important' },
+  });
+  assert.deepEqual(entries.map((entry) => entry.todo._id), [doNow, progress, handleSoon, optional]);
+});

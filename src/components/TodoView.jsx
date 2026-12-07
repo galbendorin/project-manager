@@ -605,6 +605,7 @@ const TodoView = ({
     isExternalView,
     onAddTodo,
     onUpdateTodo: handleUpdateTodo,
+    preferences: personalPlan.preferences,
     scope,
     visibleOpenTodos,
   });
@@ -626,14 +627,19 @@ const TodoView = ({
   } = buildTodoCalendarSections(visibleOpenTodosWithCardOrder, {
     today,
     showFutureMonths,
+    preferences: personalPlan.preferences,
   });
 
   const filterableBucketSections = showFutureMonths
     ? allBucketSections
     : allBucketSections.filter((bucket) => !bucket.key.startsWith('month:'));
   const matrixSections = useMemo(
-    () => buildTodoCalendarSections(visibleOpenTodos, { today, showFutureMonths: true }).sections,
-    [today, visibleOpenTodos],
+    () => buildTodoCalendarSections(visibleOpenTodos, {
+      today,
+      showFutureMonths: true,
+      preferences: personalPlan.preferences,
+    }).sections,
+    [personalPlan.preferences, today, visibleOpenTodos],
   );
   const matrixTodos = useMemo(
     () => matrixSections
@@ -758,7 +764,9 @@ const TodoView = ({
     isExternalView: !canWrite,
     moveCardToPosition,
     onUpdateTodo,
+    preferences: personalPlan.preferences,
     scope,
+    today,
   });
 
   const clearAllFilters = useCallback(() => {
@@ -923,6 +931,7 @@ const TodoView = ({
             handleCompleteTodo={handleCompleteTodo}
             handleQuickAddSubmit={handleQuickAddSubmit}
             isExternalView={isExternalView}
+            matrixPreferences={personalPlan.preferences}
             onDeleteTodo={handleDeleteTodo}
             onReorderDragEnd={handleTodoReorderDragEnd}
             onReorderDragOver={handleTodoReorderDragOver}
@@ -955,6 +964,7 @@ const TodoView = ({
             isExternalView={isExternalView}
             kanbanAvailable={kanbanAvailable}
             kanbanMessage={kanbanMessage}
+            matrixPreferences={personalPlan.preferences}
             unavailableMessage={supportsKanban ? undefined : "Kanban is available in Personal projects."}
             moveCardToColumn={moveCardToColumn}
             onDeleteTodo={handleDeleteTodo}
@@ -983,6 +993,7 @@ const TodoView = ({
                 handleQuickAddSubmit={handleQuickAddSubmit}
                 isExternalView={isExternalView}
                 isMobile={isMobile}
+                matrixPreferences={personalPlan.preferences}
                 onDeleteTodo={handleDeleteTodo}
                 onReorderDragEnd={handleTodoReorderDragEnd}
                 onReorderDragOver={handleTodoReorderDragOver}
