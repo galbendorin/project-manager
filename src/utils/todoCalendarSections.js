@@ -1,5 +1,11 @@
 import { bucketByDeadline, getTodoBucketDefaultDueDate } from './helpers.js';
-import { sortTodosByProject, sortTodosForManualOrder } from './todoManualOrdering.js';
+import {
+  compareTodoDateAndImportance,
+  matrixPriorityForTask,
+  taskViewIdentity,
+  validCalendarDay,
+} from './todoEisenhower.js';
+import { sortTodosForManualOrder } from './todoManualOrdering.js';
 
 const MONTH_SECTION_PREFIX = 'month:';
 const CORE_SECTION_KEYS = ['overdue', 'today', 'this_week', 'next_week', 'later'];
@@ -24,19 +30,26 @@ const toIsoDateStringLocal = (date) => (
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 );
 
-const compareTodos = (a, b) => {
-  if (a.status !== b.status) {
-    return a.status === 'Open' ? -1 : 1;
-  }
-  if (a.dueDate && b.dueDate) {
-    return a.dueDate.localeCompare(b.dueDate);
-  }
-  if (a.dueDate) return -1;
-  if (b.dueDate) return 1;
-  return String(a.title || '').localeCompare(String(b.title || ''));
-};
+const compareTieGroupTitles = (a, b) => (
+  String(a?.title || '').localeCompare(String(b?.title || ''))
+  || taskViewIdentity(a).localeCompare(taskViewIdentity(b))
+);
 
-const sortSectionItems = (items = []) => sortTodosByProject(items, (group) => sortTodosForManualOrder([...group].sort(compareTodos)));
+const sortSectionItems = (items = [], preferences = {}) => {
+  const tieGroups = new Map();
+  items.forEach((item) => {
+    const statusKey = item?.status === 'Done' ? '1' : '0';
+    const dateKey = validCalendarDay(item?.dueDate) ? item.dueDate : '';
+    const priorityRank = matrixPriorityForTask(item, preferences).rank;
+    const key = `${statusKey}|${dateKey}|${priorityRank}`;
+    if (!tieGroups.has(key)) tieGroups.set(key, []);
+    tieGroups.get(key).push(item);
+  });
+
+  return [...tieGroups.values()]
+    .sort((left, right) => compareTodoDateAndImportance(left[0], right[0], preferences))
+    .flatMap((group) => sortTodosForManualOrder([...group].sort(compareTieGroupTitles)));
+};
 
 export const isMonthSectionKey = (key = '') => String(key).startsWith(MONTH_SECTION_PREFIX);
 
@@ -77,6 +90,7 @@ export const buildTodoCalendarSections = (items = [], options = {}) => {
     today,
     futureMonthCount = 12,
     showFutureMonths = true,
+    preferences = {},
   } = options;
 
   const baseBuckets = bucketByDeadline(items, today);
@@ -120,7 +134,7 @@ export const buildTodoCalendarSections = (items = [], options = {}) => {
     .map(([monthToken, monthItems]) => ({
       key: `${MONTH_SECTION_PREFIX}${monthToken}`,
       label: formatTodoMonthLabel(monthToken),
-      items: sortSectionItems(monthItems),
+      items: sortSectionItems(monthItems, preferences),
     }));
 
   const sections = [
@@ -128,13 +142,13 @@ export const buildTodoCalendarSections = (items = [], options = {}) => {
       .filter((bucket) => CORE_SECTION_KEYS.includes(bucket.key) && bucket.key !== 'later')
       .map((bucket) => ({
         ...bucket,
-        items: sortSectionItems(bucket.items || []),
+        items: sortSectionItems(bucket.items || [], preferences),
       }))),
     ...(showFutureMonths ? futureMonthSections : []),
     {
       key: 'later',
       label: 'Later / no deadline',
-      items: sortSectionItems(laterItems),
+      items: sortSectionItems(laterItems, preferences),
     },
   ];
 

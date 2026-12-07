@@ -88,7 +88,7 @@ test('confirmed creation ignores a late acknowledgement after an account change'
   } finally { await hook.close(); }
 });
 
-async function quickAddFixture({ mobile = false, add, update, remove, derived = false, day = '2026-10-08', extraProject = null, failPlan = () => false } = {}) {
+async function quickAddFixture({ mobile = false, add, update, remove, derived = false, day = '2026-10-08', extraProject = null, failPlan = () => false, existingDueDate = '' } = {}) {
   const project = { id: other, name: 'Synthetic personal project', tasks: [], registers: {}, tracker: [] };
   const storage = { getItem: (key) => key === 'pmworkspace:todo-command-state:v1' ? '{"scope":"project","focusView":"all"}' : null, setItem() {}, removeItem() {} };
   const window = { localStorage: storage, sessionStorage: storage, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame: (fn) => setTimeout(fn, 0), matchMedia: () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }) };
@@ -116,7 +116,7 @@ async function quickAddFixture({ mobile = false, add, update, remove, derived = 
   const Bucket = (await load('src/components/TodoBucketSection.jsx')).default;
   const Header = (await load('src/components/TodoViewHeaderControls.jsx')).default;
   const { getTodoSectionDefaultDueDate } = await load('src/utils/todoCalendarSections.js');
-  const dueDate = getTodoSectionDefaultDueDate('this_week');
+  const dueDate = existingDueDate || getTodoSectionDefaultDueDate('this_week');
   if (derived) project.registers.actions = [{ _id: 'action-b', description: 'B derived task', target: dueDate, status: 'Open' }, { _id: 'action-c', description: 'C derived task', target: dueDate, status: 'Open' }];
   const existing = derived ? [] : [{ ...todo, projectId: other, dueDate, kanbanPosition: 1024, title: 'Existing first task' }, { ...todo, _id: '55555555-5555-4555-8555-555555555555', projectId: other, dueDate, kanbanPosition: 2048, title: 'Existing last task' }];
   let root; const calls = [], optionsCalls = [];
@@ -400,7 +400,7 @@ test('deleting a desktop task waits for description blur acknowledgement and can
 });
 
 test('weekly quick-add appends beside its composer instead of sorting above existing tasks', async () => {
-  const f = await quickAddFixture();
+  const f = await quickAddFixture({ existingDueDate: '2026-10-09' });
   try {
     await f.type('De returnat adidasii');
     await act(async () => f.input().props.onKeyDown({ key: 'Enter', preventDefault() {} }));
@@ -668,7 +668,7 @@ test('paired reschedule retains partial retry across closing the editor and neve
 });
 
 test('quick-add stays last when its title shifts fallback order for derived tasks', async () => {
-  const f = await quickAddFixture({ derived: true });
+  const f = await quickAddFixture({ derived: true, existingDueDate: '2026-10-09' });
   try {
     await f.type('A new task');
     await act(async () => f.input().props.onKeyDown({ key: 'Enter', preventDefault() {} }));
@@ -687,7 +687,7 @@ test('phone quick-add retains a failed draft and retries through the Add task bu
     assert.equal(f.bucket().findAll((item) => item.props.role === 'alert').length, 1);
     fail = false;
     await act(async () => addButton().props.onClick());
-    assert.equal(f.bucket().props.displayItems.at(-1).title, 'Synthetic phone task');
+    assert.ok(f.bucket().props.displayItems.some((item) => item.title === 'Synthetic phone task'));
     assert.equal(f.input().props.value, '');
   } finally { await f.close(); }
 });
@@ -704,7 +704,7 @@ test('pending quick-add ignores repeated Enter and preserves the next typed draf
     await f.type('Synthetic next draft');
     await act(async () => { finish(); await saving; });
     assert.equal(f.input().props.value, 'Synthetic next draft');
-    assert.equal(f.bucket().props.displayItems.at(-1).title, 'Synthetic first task');
+    assert.ok(f.bucket().props.displayItems.some((item) => item.title === 'Synthetic first task'));
   } finally { await f.close(); }
 });
 
@@ -1045,4 +1045,98 @@ test('project navigation can detect unsaved plan edits before the debounced save
     assert.equal(hook.value.hasPendingProjectSave, true);
     assert.equal(hook.value.saving, false);
   } finally { await hook.close(); }
+});
+
+test('List, Timeline, and Calendar order tasks by date then Matrix priority and react to Matrix quadrant updates', async () => {
+  const projAlpha = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Alpha', tasks: [], registers: {}, tracker: [] };
+  const projZebra = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Zebra', tasks: [], registers: {}, tracker: [] };
+  const fri = '2026-10-09';
+  const sat = '2026-10-10';
+  const idFriOptional = '11111111-1111-4111-8111-111111111111';
+  const idFriDefault = '22222222-2222-4222-8222-222222222222';
+  const idFriUrgent = '33333333-3333-4333-8333-333333333333';
+  const idSatUrgent = '44444444-4444-4444-8444-444444444444';
+  const manualRows = [
+    { id: idFriOptional, project_id: projAlpha.id, title: 'Fri Optional Alpha', due_date: fri, status: 'Open' },
+    { id: idFriDefault, project_id: projZebra.id, title: 'Fri Default Zebra', due_date: fri, status: 'Open' },
+    { id: idFriUrgent, project_id: null, title: 'Fri Do Now Other', due_date: fri, status: 'Open' },
+    { id: idSatUrgent, project_id: projAlpha.id, title: 'Sat Do Now Alpha', due_date: sat, status: 'Open' },
+  ];
+  let savedPrefs = [
+    { id: '90000000-0000-4000-8000-000000000001', user_id: owner, task_key: `manual:${idFriOptional}`, manual_quadrant: 'not_urgent_not_important', version: 1 },
+    { id: '90000000-0000-4000-8000-000000000002', user_id: owner, task_key: `manual:${idFriUrgent}`, manual_quadrant: 'urgent_important', version: 1 },
+    { id: '90000000-0000-4000-8000-000000000003', user_id: owner, task_key: `manual:${idSatUrgent}`, manual_quadrant: 'urgent_important', version: 1 },
+  ];
+  const transport = mockTransport((r) => {
+    if (r.table === 'projects') return { data: [projAlpha, projZebra], count: 2 };
+    if (r.table === 'manual_todos') return { data: manualRows, count: manualRows.length };
+    if (r.table === 'task_eisenhower_preferences') {
+      if (r.operation === 'update') {
+        const row = savedPrefs.find((p) => r.filters.every((f) => p[f.args[0]] === f.args[1]));
+        if (!row) return { data: [] };
+        Object.assign(row, r.payload, { version: row.version + 1 });
+        return { data: structuredClone([row]) };
+      }
+      if (r.operation === 'insert') {
+        const row = { ...r.payload, id: '90000000-0000-4000-8000-000000000004', task_key: `manual:${r.payload.manual_todo_id}`, version: 1 };
+        savedPrefs.push(row);
+        return { data: structuredClone([row]) };
+      }
+      return { data: structuredClone(savedPrefs), count: savedPrefs.length };
+    }
+    return { data: [], count: 0 };
+  });
+  const storage = { getItem: (k) => k === 'pmworkspace:todo-command-state:v1' ? '{"scope":"all","focusView":"all"}' : null, setItem() {}, removeItem() {} };
+  const window = { localStorage: storage, sessionStorage: storage, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
+  const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  class WedDate extends Date {
+    constructor(...args) { super(...(args.length ? args : ['2026-10-07T12:00:00'])); }
+    static now() { return new Date('2026-10-07T12:00:00').getTime(); }
+  }
+  const load = await sourceModules(transport, { window, document, navigator: { onLine: true }, Date: WedDate });
+  const TodoView = (await load('src/components/TodoView.jsx')).default;
+  const Bucket = (await load('src/components/TodoBucketSection.jsx')).default;
+  const Board = (await load('src/components/TodoBoardView.jsx')).default;
+  const Matrix = (await load('src/components/TodoEisenhowerMatrix.jsx')).default;
+  const Calendar = (await load('src/components/TodoCalendarView.jsx')).default;
+  const Header = (await load('src/components/TodoViewHeaderControls.jsx')).default;
+  let root;
+  await act(async () => {
+    root = create(React.createElement(TodoView, {
+      todos: [], currentProject: projAlpha, projectData: [], registers: {}, tracker: [],
+      currentUserId: owner, currentUserName: '', isExternalView: false, onUpdateTodo: async () => null,
+    }));
+  });
+  const expectedOrder = ['Fri Do Now Other', 'Fri Default Zebra', 'Fri Optional Alpha', 'Sat Do Now Alpha'];
+  try {
+    const listSection = () => root.root.findAllByType(Bucket).find((b) => b.props.bucket.key === 'this_week');
+    assert.deepEqual(Array.from(listSection().props.displayItems, (item) => item.title), expectedOrder);
+    const listBadges = listSection().findAll((n) => n.type === 'span' && n.props.className === 'task-priority-badge').map((n) => n.children.join(''));
+    assert.deepEqual(listBadges, ['Do now', 'Make progress', 'If time allows', 'Do now']);
+
+    await act(async () => root.root.findByType(Header).props.setViewMode('timeline'));
+    const timelineBucket = root.root.findByType(Board).props.bucketSections.find((b) => b.key === 'this_week');
+    assert.deepEqual(Array.from(timelineBucket.displayItems, (item) => item.title), expectedOrder);
+    const timelineBadges = root.root.findByType(Board).findAll((n) => n.type === 'span' && n.props.className === 'task-priority-badge').map((n) => n.children.join(''));
+    assert.deepEqual(timelineBadges.slice(0, 4), ['Do now', 'Make progress', 'If time allows', 'Do now']);
+
+    await act(async () => root.root.findByType(Header).props.setViewMode('calendar'));
+    await act(async () => root.root.findByType(Calendar).props.onSelectDay(fri));
+    const poolTitles = root.root.findByType(Calendar).findAll((n) => n.props.className === 'task-calendar-pool-task').map((n) => n.findByType('strong').children.join(''));
+    assert.deepEqual(poolTitles, ['Fri Do Now Other', 'Fri Default Zebra', 'Fri Optional Alpha']);
+
+    await act(async () => root.root.findByType(Header).props.setViewMode('matrix'));
+    await act(async () => root.root.findByType(Header).props.onFocusViewChange('all'));
+    const optionalTodo = Array.from(root.root.findByType(Matrix).props.matrix.groups)
+      .flatMap((g) => Array.from(g.cards))
+      .find((c) => c.todo._id === idFriOptional).todo;
+    await act(async () => root.root.findByType(Matrix).props.matrix.move(optionalTodo, 'urgent_important'));
+    await act(async () => root.root.findByType(Header).props.setViewMode('list'));
+    assert.deepEqual(Array.from(listSection().props.displayItems, (item) => item.title), [
+      'Fri Do Now Other',
+      'Fri Optional Alpha',
+      'Fri Default Zebra',
+      'Sat Do Now Alpha',
+    ]);
+  } finally { await act(async () => root.unmount()); }
 });

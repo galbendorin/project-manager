@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { deadlineDescription, taskViewIdentity } from '../utils/todoEisenhower';
+import { deadlineDescription, matrixPriorityForTask, taskViewIdentity } from '../utils/todoEisenhower';
 import { calendarWeek, calendarDayLabel, calendarTime, shiftCalendarDay, layoutCalendarDay, calendarOverlaps, calendarTimePassed, preferenceSnapshot, validCalendarSlot } from '../utils/todoCalendar';
 
 function CalendarEditor({ todo, draft, onChange, onClose, onSave, onRemove, onOpenTodo, onReload, onReview, disabled, canRemove, today }) {
@@ -160,9 +160,9 @@ export default function TodoCalendarView({ owner, enabled = true, today, selecte
         </div>)}
       </div>
       <aside className="task-calendar-pool" aria-label="Selected day task pool"><h3>{calendarDayLabel(selectedDay)}</h3><p>{pool.length} task{pool.length === 1 ? '' : 's'} · Times stay visible here</p>
-        {pool.map(entry => { const clash = clashText(entry), passed = calendarTimePassed(entry, now); return <div className="task-calendar-pool-row" key={taskViewIdentity(entry.todo)}>
+        {pool.map(entry => { const clash = clashText(entry), passed = calendarTimePassed(entry, now), priority = matrixPriorityForTask(entry.todo, plan.preferences); return <div className="task-calendar-pool-row" key={taskViewIdentity(entry.todo)}>
           {dragHandle(entry)}
-          <button type="button" className="task-calendar-pool-task" draggable={!isMobile && !blocked(entry)} onDragStart={event => startDrag(event, entry)} onDragEnd={() => { dragged.current = null; setDropDay(''); }} onClick={() => open(entry)}><strong>{entry.todo.title || 'Untitled'}</strong><span>{entry.todo.projectName || 'Other'}</span><span className={entry.start === null ? '' : 'task-calendar-reserved'}>{entry.start === null ? (canPlanTodo(entry.todo) ? 'Choose a time' : 'No time reserved') : `${calendarTime(entry.start)}–${calendarTime(entry.start + entry.duration)}`}</span><span className={entry.todo.dueDate && entry.todo.dueDate < today ? 'task-overdue' : ''}>{deadlineDescription(entry.todo, today)}</span>{clash ? <span className="task-calendar-clash">⚠ {clash}</span> : null}{passed ? <span>Time passed · Not completed</span> : null}</button>
+          <button type="button" className="task-calendar-pool-task" draggable={!isMobile && !blocked(entry)} onDragStart={event => startDrag(event, entry)} onDragEnd={() => { dragged.current = null; setDropDay(''); }} onClick={() => open(entry)}><strong>{entry.todo.title || 'Untitled'}</strong><span className="task-priority-badge" data-matrix-quadrant={priority.id} title={`Matrix priority: ${priority.title} (${priority.label})`}>{priority.title}</span><span>{entry.todo.projectName || 'Other'}</span><span className={entry.start === null ? '' : 'task-calendar-reserved'}>{entry.start === null ? (canPlanTodo(entry.todo) ? 'Choose a time' : 'No time reserved') : `${calendarTime(entry.start)}–${calendarTime(entry.start + entry.duration)}`}</span><span className={entry.todo.dueDate && entry.todo.dueDate < today ? 'task-overdue' : ''}>{deadlineDescription(entry.todo, today)}</span>{clash ? <span className="task-calendar-clash">⚠ {clash}</span> : null}{passed ? <span>Time passed · Not completed</span> : null}</button>
           {canEditTodo(entry.todo) && <button type="button" className="task-calendar-complete" aria-label={`Complete ${entry.todo.title}`} disabled={blocked(entry)} onClick={() => handleCompleteTodo(entry.todo, `calendar:${entry.day}`, 0)}>✓</button>}
         </div>; })}
         {!pool.length ? <p>No tasks planned or due on this day.</p> : null}

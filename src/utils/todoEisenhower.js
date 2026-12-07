@@ -15,6 +15,12 @@ export const MATRIX_QUADRANTS = Object.freeze([
   },
 ]);
 export const DEFAULT_MATRIX_QUADRANT = "not_urgent_important";
+export const MATRIX_QUADRANT_RANK = Object.freeze({
+  urgent_important: 0,
+  not_urgent_important: 1,
+  urgent_not_important: 2,
+  not_urgent_not_important: 3,
+});
 export const taskViewIdentity = (todo) =>
   todo?.isDerived
     ? `project:${todo.projectId || "personal"}:${todo._id || todo.id}`
@@ -88,6 +94,39 @@ export const plannedDayForTask = (todo, preferences = {}) => {
   const reference = matrixReference(todo);
   const day = reference ? preferences[reference.task_key]?.planned_day : null;
   return validCalendarDay(day) ? day : null;
+};
+export const matrixPriorityForTask = (todo, preferences = {}) => {
+  const reference = matrixReference(todo);
+  const preference = reference ? preferences?.[reference.task_key] : null;
+  const explicit = validMatrixQuadrant(preference?.manual_quadrant);
+  const quadrantId = explicit ? preference.manual_quadrant : DEFAULT_MATRIX_QUADRANT;
+  const quadrant = MATRIX_QUADRANTS.find((q) => q.id === quadrantId) || MATRIX_QUADRANTS[1];
+  return {
+    ...quadrant,
+    rank: MATRIX_QUADRANT_RANK[quadrant.id] ?? 1,
+    explicit,
+  };
+};
+export const compareMatrixImportance = (left, right, preferences = {}) => (
+  matrixPriorityForTask(left, preferences).rank - matrixPriorityForTask(right, preferences).rank
+);
+export const compareTodoDateAndImportance = (left, right, preferences = {}) => {
+  const leftStatus = left?.status === 'Done' ? 'Done' : 'Open';
+  const rightStatus = right?.status === 'Done' ? 'Done' : 'Open';
+  if (leftStatus !== rightStatus) {
+    return leftStatus === 'Open' ? -1 : 1;
+  }
+  const leftDate = validCalendarDay(left?.dueDate) ? left.dueDate : '';
+  const rightDate = validCalendarDay(right?.dueDate) ? right.dueDate : '';
+  if (leftDate && rightDate) {
+    const dateComparison = leftDate.localeCompare(rightDate);
+    if (dateComparison !== 0) return dateComparison;
+  } else if (leftDate) {
+    return -1;
+  } else if (rightDate) {
+    return 1;
+  }
+  return compareMatrixImportance(left, right, preferences);
 };
 export const deadlineDescription = (todo, today) => {
   if (!validCalendarDay(todo?.dueDate)) return "No deadline";

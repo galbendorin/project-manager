@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  compareMatrixImportance,
+  compareTodoDateAndImportance,
   groupMatrixTasks,
   matrixPlacement,
+  matrixPriorityForTask,
   matrixReference,
   validCalendarDay,
   taskViewIdentity,
@@ -104,4 +107,37 @@ test("four quadrants hold each open task once, excluding completed tasks and sep
   assert.equal(groups.flatMap((q) => q.cards).length, 2);
   assert.equal(groups[0].cards.length, 0);
   assert.equal(groups[1].cards.length, 2);
+});
+
+test("matrixPriorityForTask and compareTodoDateAndImportance order by date first, then Matrix quadrant", () => {
+  const q1Id = "11111111-1111-4111-8111-111111111111";
+  const q3Id = "33333333-3333-4333-8333-333333333333";
+  const q4Id = "44444444-4444-4444-8444-444444444444";
+  const defaultTask = { _id: "22222222-2222-4222-8222-222222222222", title: "Default", status: "Open", dueDate: "2026-10-08" };
+  const q1Earlier = { _id: q1Id, title: "Do now", status: "Open", dueDate: "2026-10-08" };
+  const q3Task = { _id: q3Id, title: "Handle soon", status: "Open", dueDate: "2026-10-08" };
+  const q4Task = { _id: q4Id, title: "If time allows", status: "Open", dueDate: "2026-10-08" };
+  const laterDoNow = { _id: q1Id, title: "Later do now", status: "Open", dueDate: "2026-10-09" };
+  const preferences = {
+    [`manual:${q1Id}`]: { manual_quadrant: "urgent_important" },
+    [`manual:${q3Id}`]: { manual_quadrant: "urgent_not_important" },
+    [`manual:${q4Id}`]: { manual_quadrant: "not_urgent_not_important" },
+  };
+
+  assert.equal(matrixPriorityForTask(q1Earlier, preferences).title, "Do now");
+  assert.equal(matrixPriorityForTask(defaultTask, preferences).title, "Make progress");
+  assert.equal(matrixPriorityForTask(defaultTask, preferences).explicit, false);
+  assert.ok(compareMatrixImportance(q1Earlier, defaultTask, preferences) < 0);
+  assert.ok(compareMatrixImportance(defaultTask, q3Task, preferences) < 0);
+  assert.ok(compareMatrixImportance(q3Task, q4Task, preferences) < 0);
+
+  const ordered = [q4Task, laterDoNow, defaultTask, q3Task, q1Earlier]
+    .sort((a, b) => compareTodoDateAndImportance(a, b, preferences));
+  assert.deepEqual(ordered.map((item) => item.title), [
+    "Do now",
+    "Default",
+    "Handle soon",
+    "If time allows",
+    "Later do now",
+  ]);
 });

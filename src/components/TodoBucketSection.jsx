@@ -1,5 +1,5 @@
 import React from 'react';
-import { taskViewIdentity } from '../utils/todoEisenhower';
+import { matrixPriorityForTask, taskViewIdentity } from '../utils/todoEisenhower';
 import { formatDate } from '../utils/helpers';
 import { IconArrowDown, IconArrowUp } from './Icons';
 import TaskRecurrenceIndicator from './TaskRecurrenceIndicator';
@@ -83,6 +83,7 @@ const TodoListCard = ({
   getChecklistSummary,
   handleCompleteTodo,
   isExternalView,
+  matrixPreferences = {},
   onDeleteTodo,
   onDragEnd,
   onDragOverTodo,
@@ -97,6 +98,7 @@ const TodoListCard = ({
   todo,
 }) => {
   const isCompleted = todo.status === 'Done';
+  const priority = !isExternalView ? matrixPriorityForTask(todo, matrixPreferences) : null;
   const isPendingCompletion = Object.prototype.hasOwnProperty.call(pendingCompletedTodos, taskViewIdentity(todo));
   const canDelete = !isExternalView && canEditTodo(todo) && !todo.isDerived && todo.status !== 'Done';
   const canDragTodo = !isExternalView && canEditTodo(todo) && typeof canReorderTodo === 'function' && canReorderTodo(todo);
@@ -175,6 +177,15 @@ const TodoListCard = ({
             ) : null}
 
             <div className="task-list-meta">
+              {priority ? (
+                <span
+                  className="task-priority-badge"
+                  data-matrix-quadrant={priority.id}
+                  title={`Matrix priority: ${priority.title} (${priority.label})`}
+                >
+                  {priority.title}
+                </span>
+              ) : null}
               {isPendingCompletion || (todo.status && todo.status !== 'Open') ? <span className={statusClass(todo.status)}>{isPendingCompletion ? 'Completing…' : todo.status}</span> : null}
               <span>{todo.projectName || 'Other'}</span>
               <span>{todo.source || 'Manual'}</span>
@@ -233,6 +244,7 @@ export default function TodoBucketSection({
   handleQuickAddSubmit,
   isExternalView,
   isMobile,
+  matrixPreferences = {},
   onDeleteTodo,
   onReorderDragEnd,
   onReorderDragOver,
@@ -307,6 +319,7 @@ export default function TodoBucketSection({
                 getChecklistSummary={getChecklistSummary}
                 handleCompleteTodo={handleCompleteTodo}
                 isExternalView={isExternalView}
+                matrixPreferences={matrixPreferences}
                 onDeleteTodo={onDeleteTodo}
                 onDragEnd={onReorderDragEnd}
                 onDragOverTodo={(event) => handleItemDragOver(event, displayIndex)}

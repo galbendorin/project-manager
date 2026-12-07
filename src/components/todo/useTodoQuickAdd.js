@@ -6,7 +6,13 @@ import {
   TODO_ORDER_STEP,
 } from '../../utils/todoManualOrdering';
 import { preferenceSnapshot } from '../../utils/todoCalendar';
-import { matrixReference, validCalendarDay } from '../../utils/todoEisenhower';
+import {
+  DEFAULT_MATRIX_QUADRANT,
+  MATRIX_QUADRANT_RANK,
+  matrixPriorityForTask,
+  matrixReference,
+  validCalendarDay,
+} from '../../utils/todoEisenhower';
 import {
   TODO_FOCUS_VIEWS,
   mergeManualTodoCollections,
@@ -96,8 +102,14 @@ export function useTodoQuickAdd({
     const section = buildTodoCalendarSections(mergedOpenTodos.map((item) => {
       const position = cardOrderOverrides[buildTodoCardKey(item)];
       return Number.isFinite(Number(position)) ? { ...item, boardPosition: Number(position) } : item;
-    }), { today, showFutureMonths: true }).sections.find((item) => item.key === targetSectionKey);
-    const items = (section?.items || []).filter((item) => (item.projectId || null) === destinationProjectId);
+    }), { today, showFutureMonths: true, preferences: personalPlan.preferences }).sections.find((item) => item.key === targetSectionKey);
+    const targetRank = isMatrixCreation(bucketKey)
+      ? (MATRIX_QUADRANT_RANK[draft.quadrant] ?? MATRIX_QUADRANT_RANK[DEFAULT_MATRIX_QUADRANT])
+      : MATRIX_QUADRANT_RANK[DEFAULT_MATRIX_QUADRANT];
+    const items = (section?.items || []).filter((item) => (
+      (item.dueDate || '') === (draft.dueDate || '')
+      && matrixPriorityForTask(item, personalPlan.preferences).rank === targetRank
+    ));
     // A new title may shift fallback indices for derived tasks without an order.
     const appendPosition = Math.max(
       calculateTodoReorderPosition(items, items.length),

@@ -1,5 +1,10 @@
-import { matrixReference, taskViewIdentity, validCalendarDay } from './todoEisenhower.js';
-import { compareTodoProjects } from './todoManualOrdering.js';
+import {
+  compareMatrixImportance,
+  compareTodoDateAndImportance,
+  matrixReference,
+  taskViewIdentity,
+  validCalendarDay,
+} from './todoEisenhower.js';
 
 export const CALENDAR_START = 360;
 export const CALENDAR_END = 1380;
@@ -24,7 +29,13 @@ export const calendarEntries = (todos, preferences = {}) => [...new Map(todos.fi
   const day = validCalendarDay(preference?.planned_day) ? preference.planned_day : validCalendarDay(todo.dueDate) ? todo.dueDate : null;
   const timed = validCalendarSlot(preference?.planned_day, preference?.planned_start_minute, preference?.planned_duration_minutes);
   return [taskViewIdentity(todo), { todo, reference, day, start: timed ? preference.planned_start_minute : null, duration: timed ? preference.planned_duration_minutes : null }];
-})).values()].filter(entry => entry.day).sort((a, b) => compareTodoProjects(a.todo, b.todo) || String(a.todo.title || '').localeCompare(String(b.todo.title || '')) || taskViewIdentity(a.todo).localeCompare(taskViewIdentity(b.todo)));
+})).values()].filter(entry => entry.day).sort((a, b) => (
+  a.day.localeCompare(b.day)
+  || compareMatrixImportance(a.todo, b.todo, preferences)
+  || compareTodoDateAndImportance(a.todo, b.todo, preferences)
+  || String(a.todo.title || '').localeCompare(String(b.todo.title || ''))
+  || taskViewIdentity(a.todo).localeCompare(taskViewIdentity(b.todo))
+));
 export const calendarOverlaps = (a, b) => a.day === b.day && a.start !== null && b.start !== null && a.start < b.start + b.duration && b.start < a.start + a.duration && taskViewIdentity(a.todo) !== taskViewIdentity(b.todo);
 export const layoutCalendarDay = entries => {
   const sorted = entries.filter(entry => entry.start !== null).sort((a, b) => a.start - b.start || b.duration - a.duration);
