@@ -26,9 +26,9 @@ Every Sunday at **03:00 UTC** (or on manual dispatch via Actions → **Scheduled
 ### What Each Backup Covers
 | Backup Layer | Covered Data | Not Covered / Limits |
 | --- | --- | --- |
-| **Supabase Managed Backup / PITR** | Full PostgreSQL cluster (`public.*`, `auth.*`, Storage metadata) | Storage object bytes (file uploads), Vercel/Stripe env vars |
-| **Q12 Household Export (`household-backup.mjs`)** | 43 `public` product tables + composite household FKs (`docs/household-backup-restore.md`) | `user_profiles`, `billing_checkout_sessions`, `ai_generation_reservations`, `api_rate_limits`, `push_subscriptions`, `meal_ingredient_calorie_cache`, Auth passwords, Storage bytes |
-| **Encrypted Project JSON (`backup:projects`)** | Owned `projects` rows (`tasks`, `registers`, `baseline`, `tracker`, `status_report`, `version`) with SHA-256 `manifest.json` | Collaborative tables outside `projects`, non-project household tools |
+| **Supabase Managed Backup / PITR** | Full PostgreSQL cluster (`public.*` including `organizations`, `auth.*`, Storage metadata) | Storage object bytes (file uploads), Vercel/Stripe env vars |
+| **Q12 Household Export (`household-backup.mjs`)** | 43 `public` product tables + composite household FKs (`docs/household-backup-restore.md`) | `organizations`, `organization_members`, `organization_invites`, organisation-scoped projects (`organization_id IS NOT NULL`), `user_profiles`, `billing_checkout_sessions`, `ai_generation_reservations`, `api_rate_limits`, `push_subscriptions`, `meal_ingredient_calorie_cache`, Auth passwords, Storage bytes |
+| **Encrypted Project JSON (`backup:projects`)** | Rows in `projects` where `projects.user_id` equals the configured `BACKUP_USER_EMAIL` user (`tasks`, `registers`, `baseline`, `tracker`, `status_report`, `version`, `organization_id`) with SHA-256 `manifest.json` | Other users' projects, non-owned organisation projects, collaborative tables outside `projects`, non-project household tools |
 
 ### Critical External Configuration (Back Up Secret Values Offline in a Password Manager)
 Active Vercel project: **`project-manager-app`** (do **not** use the legacy `project-manager` project):
@@ -132,7 +132,7 @@ Use this when `/api/health` fails, `/api/client-error` spikes in Vercel Logs, or
 Configure these **GitHub Repository Secrets** (`Settings → Secrets and variables → Actions`):
 1. `VITE_SUPABASE_URL` — Supabase project URL
 2. `VITE_SUPABASE_ANON_KEY` — Supabase anon public key
-3. `BACKUP_USER_EMAIL` — Dedicated/target backup user email
+3. `BACKUP_USER_EMAIL` — Target project-owner email (`backup_projects.cjs` only exports `projects` rows where `projects.user_id` equals this user's Auth UUID; an empty service account exports `0` projects, and other users' or non-owned organisation projects are excluded; password sign-in obtains an AAL1 session)
 4. `BACKUP_USER_PASSWORD` — Password for that account
 5. `BACKUP_ENCRYPTION_PASSPHRASE` — High-entropy passphrase stored in your password manager (required; the workflow refuses to run unencrypted if any backup credential is set)
 
@@ -141,3 +141,14 @@ Configure these **GitHub Repository Secrets** (`Settings → Secrets and variabl
 
 ### Option 2 — Local macOS `launchd` Schedule
 `scripts/weekly_backup.sh` resolves the repo directory dynamically, keeps the newest 8 timestamped folders under `backups/`, runs `npm run backup:verify`, and logs to `backups/logs/weekly-backup.log` using credentials in `.env` (gitignored).
+
+---
+
+## 5. Backup Coverage & Verification Status (6 December 2026)
+
+| Layer | What It Covers | Last Verified | Current Status & Owner Follow-Up |
+| --- | --- | --- | --- |
+| **Encrypted Project JSON Artifact** (`.github/workflows/scheduled-backup.yml`) | Owned `projects` rows (`user_id = BACKUP_USER_EMAIL` user) as SHA-256-verified JSON (`projects-v1`) | **6 Dec 2026** (synthetic round-trip + isolated PGlite restore test in `src/utils/backupTools.test.js`); scheduled run [`47643317103`](https://github.com/galbendorin/project-manager/actions/runs/47643317103) passed health/rehearsal but skipped artifact upload | **Skipped in production** — all 5 GitHub repository/environment secrets are currently unset (0 repo secrets, 0 env secrets, 0 repo variables; no local `.env`). **Owner action**: decide which project-owner account `BACKUP_USER_EMAIL` should cover (a dedicated empty account exports 0 projects), add the 5 GitHub secrets, trigger **Scheduled Backup & DR Rehearsal**, and verify `pmw-projects-backup-encrypted` artifact download/decryption. |
+| **Q12 Household Export & Isolated Restore** (`scripts/household-backup.mjs`, `scripts/verify-household-restore.mjs`) | 43 `public` tables + composite household FKs (`docs/household-backup-restore.md`); excludes `organizations`, `organization_members`, `organization_invites`, `organization_id IS NOT NULL` projects, 6 operational tables, auth credentials, and Storage bytes | **6 Dec 2026** (automated PGlite rehearsal in run [`47643317103`](https://github.com/galbendorin/project-manager/actions/runs/47643317103)); **30 Sep 2026** (last live production snapshot rehearsal: 2,587 rows, 42 tables, 96 FKs) | Automated synthetic rehearsal is green; schedule a periodic live SQL Editor Q12 export/rehearsal whenever household or organisation coverage expands. |
+| **Supabase Managed Database Backups / PITR** | Full PostgreSQL cluster (`public.*` including `organizations`, `auth.*`, Storage metadata); excludes Storage object bytes and Vercel/Stripe env vars | **Not independently verified** | **Owner action**: verify the active Supabase project's plan tier and automated backup/PITR status in **Supabase Dashboard → Database → Backups** (Supabase Free tier does not include automated daily backups; Pro+ provides daily backups and optional PITR), and record a test restore into a recovery instance. |
+| **Supabase Storage Backups** | Uploaded Storage object bytes (`storage.objects`) | **Not configured / N/A if unused** | Postgres backups do not include Storage object bytes. Repository code currently contains no `supabase.storage` upload/download calls (only account-deletion checks against `storage.objects`). **Owner action**: confirm `storage.objects` is empty in production; if objects are added later, configure external object replication. |

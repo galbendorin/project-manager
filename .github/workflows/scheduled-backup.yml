@@ -97,7 +97,16 @@ jobs:
           done
 
           if [ "$has_any" -eq 0 ]; then
-            echo "Backup secrets not configured; skipping encrypted project export."
+            echo "::warning::Backup secrets not configured; skipping encrypted project export (0 artifacts uploaded)."
+            {
+              echo "### Encrypted Project Backup Skipped"
+              echo "No encrypted project artifact was created or uploaded because none of the required GitHub Actions secrets are configured:"
+              echo "- \`VITE_SUPABASE_URL\`"
+              echo "- \`VITE_SUPABASE_ANON_KEY\`"
+              echo "- \`BACKUP_USER_EMAIL\`"
+              echo "- \`BACKUP_USER_PASSWORD\`"
+              echo "- \`BACKUP_ENCRYPTION_PASSPHRASE\`"
+            } >> "$GITHUB_STEP_SUMMARY"
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -109,13 +118,25 @@ jobs:
             fi
           done
 
-          rm -rf "$BACKUP_OUT" "$ARCHIVE_OUT"
+          ROUNDTRIP_DIR="$RUNNER_TEMP/backup-roundtrip"
+          trap 'rm -rf "$BACKUP_OUT" "$ROUNDTRIP_DIR"' EXIT
+          rm -rf "$BACKUP_OUT" "$ARCHIVE_OUT" "$ROUNDTRIP_DIR"
 
           npm run backup:projects -- --out-dir "$BACKUP_OUT"
           npm run backup:verify -- "$BACKUP_OUT"
 
           tar -czf - -C "$BACKUP_OUT" . \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_PASSPHRASE -out "$ARCHIVE_OUT"
+
+          mkdir -m 0700 -p "$ROUNDTRIP_DIR"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$ARCHIVE_OUT" \
+            | tar -xzf - -C "$ROUNDTRIP_DIR"
+          VERIFY_SUMMARY="$(npm run backup:verify -- --dir "$ROUNDTRIP_DIR" | tail -n 1)"
+          echo "Encrypted archive round-trip verified: $VERIFY_SUMMARY"
+          {
+            echo "### Encrypted Project Backup Created & Verified"
+            echo "Decryption and SHA-256 manifest verification passed before artifact upload."
+          } >> "$GITHUB_STEP_SUMMARY"
 
           chmod 600 "$ARCHIVE_OUT"
           echo "created=true" >> "$GITHUB_OUTPUT"
