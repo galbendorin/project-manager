@@ -48,3 +48,112 @@ test('an expired authenticator setup clears its old key and gives the user a fre
   assert.equal(inputs().find(input => !input.props.readOnly).props.value, '');
   await act(async () => screen.unmount());
 });
+
+test('AccountPasswordPanel validates input, requires offline reconnect, and updates password cleanly', async () => {
+  const updated = [];
+  const auth = {
+    getSession: async () => ({ data: { session: { access_token: 'token-1', user: { id: 'owner' } } } }),
+    mfa: {
+      getAuthenticatorAssuranceLevel: async () => ({ data: { currentLevel: 'aal1', nextLevel: 'aal1' } }),
+      listFactors: async () => ({ data: { totp: [] } }),
+    },
+    updateUser: async (payload) => {
+      updated.push(payload);
+      return { data: { user: { id: 'owner' } }, error: null };
+    },
+  };
+  const load = await sourceModules({ auth });
+  const { default: AccountPasswordPanel } = await load('src/components/AccountPasswordPanel.jsx');
+  let screen;
+  await act(async () => {
+    screen = create(React.createElement(AccountPasswordPanel, { userId: 'owner', isOnline: false }));
+  });
+  assert.match(screen.root.findByProps({ role: 'status' }).children.join(''), /Reconnect to change your password/);
+  assert.equal(screen.root.findByProps({ type: 'submit' }).props.disabled, true);
+
+  await act(async () => screen.update(React.createElement(AccountPasswordPanel, { userId: 'owner', isOnline: true })));
+  const inputs = () => screen.root.findAllByType('input');
+  await act(async () => inputs()[0].props.onChange({ target: { value: '123' } }));
+  await act(async () => inputs()[1].props.onChange({ target: { value: '123' } }));
+  await act(async () => screen.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  assert.match(screen.root.findByProps({ role: 'alert' }).children.join(''), /at least 6 characters/);
+
+  await act(async () => inputs()[0].props.onChange({ target: { value: 'secret-one' } }));
+  await act(async () => inputs()[1].props.onChange({ target: { value: 'secret-two' } }));
+  await act(async () => screen.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  assert.match(screen.root.findByProps({ role: 'alert' }).children.join(''), /do not match/);
+
+  await act(async () => inputs()[1].props.onChange({ target: { value: 'secret-one' } }));
+  await act(async () => screen.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  assert.deepEqual(Array.from(updated, (item) => ({ password: item.password })), [{ password: 'secret-one' }]);
+  assert.match(screen.root.findByProps({ role: 'status' }).children.join(''), /Password updated/);
+  assert.equal(inputs()[0].props.value, '');
+  assert.equal(inputs()[1].props.value, '');
+  await act(async () => screen.unmount());
+});
+
+test('AccountPasswordPanel verifies TOTP when AAL2 is required and ignores stale account responses', async () => {
+  const events = [];
+  let finishUpdate;
+  let sessionUser = 'owner';
+  const auth = {
+    getSession: async () => ({ data: { session: { access_token: `token-${sessionUser}`, user: { id: sessionUser } } } }),
+    mfa: {
+      getAuthenticatorAssuranceLevel: async () => ({ data: { currentLevel: 'aal1', nextLevel: 'aal2' } }),
+      listFactors: async () => ({ data: { totp: [{ id: 'totp-1', factor_type: 'totp', status: 'verified' }] } }),
+      challenge: async ({ factorId }) => {
+        events.push(['challenge', factorId]);
+        return { data: { id: 'chal-1' }, error: null };
+      },
+      verify: async ({ factorId, code }) => {
+        events.push(['verify', factorId, code]);
+        return { data: { user: { id: 'owner' } }, error: null };
+      },
+    },
+    updateUser: async (payload) => {
+      events.push(['updateUser', payload]);
+      if (finishUpdate) return finishUpdate();
+      return { data: { user: { id: 'owner' } }, error: null };
+    },
+  };
+  const load = await sourceModules({ auth });
+  const { default: AccountPasswordPanel } = await load('src/components/AccountPasswordPanel.jsx');
+  let screen;
+  await act(async () => {
+    screen = create(React.createElement(AccountPasswordPanel, { userId: 'owner', isOnline: true }));
+  });
+  const inputs = () => screen.root.findAllByType('input');
+  await act(async () => inputs()[0].props.onChange({ target: { value: 'new-pass-123' } }));
+  await act(async () => inputs()[1].props.onChange({ target: { value: 'new-pass-123' } }));
+  await act(async () => screen.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+
+  assert.equal(events.length, 0);
+  assert.equal(inputs().length, 3);
+  await act(async () => inputs()[2].props.onChange({ target: { value: '654321' } }));
+  await act(async () => screen.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  assert.equal(JSON.stringify(events), JSON.stringify([
+    ['challenge', 'totp-1'],
+    ['verify', 'totp-1', '654321'],
+    ['updateUser', { password: 'new-pass-123' }],
+  ]));
+  assert.match(screen.root.findByProps({ role: 'status' }).children.join(''), /Password updated/);
+
+  // Account switch while updateUser is pending must ignore late result.
+  let resolveRace;
+  finishUpdate = () => new Promise((resolve) => { resolveRace = resolve; });
+  auth.mfa.getAuthenticatorAssuranceLevel = async () => ({ data: { currentLevel: 'aal2', nextLevel: 'aal2' } });
+  await act(async () => inputs()[0].props.onChange({ target: { value: 'second-pass-1' } }));
+  await act(async () => inputs()[1].props.onChange({ target: { value: 'second-pass-1' } }));
+  let pending;
+  await act(async () => {
+    pending = screen.root.findByType('form').props.onSubmit({ preventDefault() {} });
+  });
+  sessionUser = 'other';
+  await act(async () => screen.update(React.createElement(AccountPasswordPanel, { userId: 'other', isOnline: true })));
+  await act(async () => {
+    resolveRace({ error: { message: 'Late failure from previous user' } });
+    await pending;
+  });
+  assert.equal(screen.root.findAllByProps({ role: 'alert' }).length, 0);
+  await act(async () => screen.unmount());
+});

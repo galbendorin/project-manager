@@ -4,6 +4,7 @@ const SHOPPING_OFFLINE_PREFIX = 'pmworkspace:shopping-offline:v1';
 const TIMESHEET_OFFLINE_PREFIX = 'pmworkspace:timesheet-offline:v1';
 const ITIL_QUIZ_PREFIX = 'pmworkspace:itil-foundation-quiz';
 const HOUSEHOLD_ACCESS_PREFIX = 'pmworkspace:household-access:v1';
+const PLAN_PROFILE_PREFIX = 'pmworkspace:plan-profile:v1';
 const RECURRING_RECOVERY_PREFIX = 'pmworkspace:recurring-recovery:v1';
 const OFFLINE_USER_PREFIX = 'pmworkspace:offline-user:v1';
 const ACTIVE_OFFLINE_USER_KEY = 'pmworkspace:offline-user-active:v1';
@@ -299,6 +300,46 @@ export const saveCachedHouseholdAccess = (userId, enabled = true) => (
   writeLocalJson(buildHouseholdAccessKey(userId), enabled === true)
 );
 
+export const buildCachedPlanProfileKey = (userId = 'anon') => (
+  `${PLAN_PROFILE_PREFIX}:${userId}`
+);
+
+const normalizeCachedPlanProfile = (profile, expectedUserId) => {
+  const userId = String(expectedUserId || '').trim();
+  if (!userId || !profile || typeof profile !== 'object' || Array.isArray(profile)) return null;
+  if (profile.id && String(profile.id).trim() !== userId) return null;
+
+  return {
+    id: userId,
+    plan: profile.plan ?? null,
+    subscription_status: profile.subscription_status ?? null,
+    trial_start: profile.trial_start ?? null,
+    trial_ends: profile.trial_ends ?? null,
+    current_period_end: profile.current_period_end ?? null,
+    cancel_at_period_end: profile.cancel_at_period_end === true,
+    is_admin: profile.is_admin === true,
+    is_platform_admin: profile.is_platform_admin === true,
+    household_tools_enabled: profile.household_tools_enabled === true,
+    platform_ai_enabled: profile.platform_ai_enabled === true,
+    ai_reports_used: Number.isFinite(Number(profile.ai_reports_used)) ? Number(profile.ai_reports_used) : 0,
+    ai_reports_reset_at: profile.ai_reports_reset_at ?? null,
+  };
+};
+
+export const loadCachedPlanProfile = (userId) => (
+  normalizeCachedPlanProfile(readLocalJson(buildCachedPlanProfileKey(userId), null), userId)
+);
+
+export const readCachedPlanProfile = async (userId) => (
+  normalizeCachedPlanProfile(await readOfflineJson(buildCachedPlanProfileKey(userId), null), userId)
+);
+
+export const saveCachedPlanProfile = (userId, profile) => {
+  const normalized = normalizeCachedPlanProfile(profile, userId);
+  if (!normalized) return false;
+  return writeLocalJson(buildCachedPlanProfileKey(userId), normalized);
+};
+
 const SHOPPING_INPUT_BATCH_PREFIX = 'pmworkspace:shopping-input-batch:v1:';
 const SHOPPING_TYPED_DRAFT_PREFIX = 'pmworkspace:shopping-typed-draft:v2:';
 const SHOPPING_LEGACY_DRAFT_PREFIX = 'pmworkspace:shopping-draft:v1:';
@@ -327,6 +368,7 @@ export const shouldClearUserOfflineKey = (key, userId) => {
     || normalizedKey.startsWith(`${ITIL_QUIZ_PREFIX}:${normalizedUserId}:`)
     || normalizedKey === buildOfflineUserKey(normalizedUserId)
     || normalizedKey === buildHouseholdAccessKey(normalizedUserId)
+    || normalizedKey === buildCachedPlanProfileKey(normalizedUserId)
     || normalizedKey === buildRecurringRecoveryKey(normalizedUserId)
     || normalizedKey === `pmworkspace:todo-matrix-focus:v1:${normalizedUserId}`
     || normalizedKey === `pmworkspace:todo-matrix-layout:v1:${normalizedUserId}`
