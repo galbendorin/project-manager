@@ -401,3 +401,193 @@ test('routine refresh of an accepted AAL2 session keeps workspace authority', as
   await tick();
   assert.equal(checks, 1);
 });
+
+const jwtWithExp = (sessionId, aal, exp, iat = 1) =>
+  `header.${Buffer.from(JSON.stringify({ sub: 'a', session_id: sessionId, aal, exp, iat })).toString('base64url')}.signature`;
+
+test('offline transition during protected password recovery keeps recoveryUser closed until reconnect and TOTP verify', async t => {
+  const tokens = [];
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async token => {
+    tokens.push(token);
+    return token === 'recovery-token' ? assurance('aal1', 'aal2') : assurance('aal2');
+  } } });
+  f.render();
+  f.emit('PASSWORD_RECOVERY', protectedUser, 'recovery-token');
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+  assert.equal(f.render().recoveryUser, null);
+
+  f.setOnline(false);
+  const offlineState = f.render();
+  assert.equal(offlineState.isPasswordRecovery, true);
+  assert.equal(offlineState.recoveryUser, null);
+  assert.equal(offlineState.user, null);
+  assert.equal(offlineState.shoppingDraftScope, null);
+  assert.equal(offlineState.mfaChallengeRequired, true);
+  assert.equal(offlineState.mfaUnavailable, true);
+
+  f.setOnline(true);
+  await tick();
+  const reconnected = f.render();
+  assert.equal(reconnected.mfaChallengeRequired, true);
+  assert.equal(reconnected.mfaUnavailable, false);
+  assert.equal(reconnected.recoveryUser, null);
+
+  f.auth.mfa.challenge = async () => ({ data: { id: 'challenge-a' } });
+  f.auth.mfa.verify = async () => {
+    f.emit('MFA_CHALLENGE_VERIFIED', protectedUser, 'elevated-recovery-token');
+    return { data: { user: protectedUser, access_token: 'elevated-recovery-token' } };
+  };
+  await reconnected.completeMfaChallenge(factor.id, '001234');
+  await tick();
+  const verified = f.render();
+  assert.equal(verified.mfaChallengeRequired, false);
+  assert.equal(verified.recoveryUser.id, 'a');
+  assert.equal(verified.user, null);
+  assert.equal(verified.shoppingDraftScope, null);
+  assert.deepEqual(tokens, ['recovery-token', 'recovery-token', 'elevated-recovery-token']);
+});
+
+test('refreshMfaState reloads an expired session via getSession and ignores stale replies after account switch', async t => {
+  const expiredToken = jwtWithExp('s1', 'aal1', Math.floor(Date.now() / 1000) - 60);
+  const freshToken = jwtWithExp('s1', 'aal1', Math.floor(Date.now() / 1000) + 3600, 2);
+  let sessionLookups = 0;
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async token => (
+    token === expiredToken ? { error: new Error('expired') } : assurance('aal1', 'aal2')
+  ) } });
+  f.render();
+  f.auth.getSession = async () => {
+    sessionLookups += 1;
+    return { data: { session: { user: protectedUser, access_token: freshToken } }, error: null };
+  };
+  f.emit('SIGNED_IN', protectedUser, expiredToken);
+  await tick();
+  assert.equal(f.render().mfaUnavailable, true);
+
+  f.render().refreshMfaState();
+  await tick();
+  assert.equal(sessionLookups, 1);
+  assert.equal(f.render().mfaUnavailable, false);
+  assert.equal(f.render().mfaChallengeRequired, true);
+
+  // Stale getSession reply after switching to user b cannot overwrite user b.
+  const staleSession = deferred();
+  const f2 = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async token => (
+    token === expiredToken ? { error: new Error('expired') } : assurance('aal2')
+  ) } });
+  f2.render();
+  f2.auth.getSession = () => staleSession.promise;
+  f2.emit('SIGNED_IN', protectedUser, expiredToken);
+  await tick();
+  assert.equal(f2.render().mfaUnavailable, true);
+
+  f2.render().refreshMfaState();
+  f2.emit('SIGNED_IN', { id: 'b' }, 'token-b');
+  const scopeB = f2.render().shoppingDraftScope;
+  staleSession.resolve({ data: { session: { user: protectedUser, access_token: freshToken } }, error: null });
+  await tick();
+  assert.equal(f2.render().user.id, 'b');
+  assert.equal(f2.render().shoppingDraftScope, scopeB);
+  assert.equal(f2.render().mfaChallengeRequired, false);
+});
+
+test('offline cached startup closes workspace and revokes draft scope when reconnect confirms no session', async t => {
+  const f = await fixture(t, { offline: true, cached: { id: 'a' } });
+  const cachedScope = f.render().shoppingDraftScope;
+  f.initial.resolve({ data: { session: null }, error: null });
+  await tick();
+  assert.equal(f.render().user.id, 'a');
+  assert.equal(f.render().shoppingDraftScope, cachedScope);
+
+  f.setOnline(true);
+  await tick();
+  assert.equal(f.render().user, null);
+  assert.equal(f.render().shoppingDraftScope, null);
+  assert.throws(() => cachedScope.acquire(), { code: 'JOURNAL_OWNER_CHANGED' });
+});
+
+test('signOut waits for local cleanup after synchronous SIGNED_OUT without disturbing an intervening replacement sign-in', async t => {
+  const f = await fixture(t);
+  f.holdCleanup();
+  f.render();
+  f.emit('SIGNED_IN', { id: 'a' }, 'token-a');
+  const scopeA = f.render().shoppingDraftScope;
+  scopeA.acquire();
+
+  let settled = false;
+  f.auth.signOut = () => {
+    f.emit('SIGNED_OUT');
+    return Promise.resolve({ error: null });
+  };
+  const leaving = f.render().signOut().then(res => { settled = true; return res; });
+  await tick();
+  assert.equal(settled, false);
+  assert.equal(f.render().user, null);
+  assert.throws(() => scopeA.acquire(), { code: 'JOURNAL_OWNER_CHANGED' });
+
+  f.cleanup.resolve();
+  await leaving;
+  assert.equal(settled, true);
+
+  // Replacement sign-in during cleanup remains intact when signOut resolves.
+  const f2 = await fixture(t);
+  f2.holdCleanup();
+  f2.render();
+  f2.emit('SIGNED_IN', { id: 'a' }, 'token-a');
+  let leaving2Resolved = false;
+  f2.auth.signOut = () => {
+    f2.emit('SIGNED_OUT');
+    f2.emit('SIGNED_IN', { id: 'b' }, 'token-b');
+    return Promise.resolve({ error: null });
+  };
+  const leaving2 = f2.render().signOut().then(res => { leaving2Resolved = true; return res; });
+  await tick();
+  const scopeB = f2.render().shoppingDraftScope;
+  assert.equal(f2.render().user.id, 'b');
+  assert.equal(leaving2Resolved, false);
+  f2.cleanup.resolve();
+  await leaving2;
+  assert.equal(leaving2Resolved, true);
+  assert.equal(f2.render().user.id, 'b');
+  assert.equal(f2.render().shoppingDraftScope, scopeB);
+});
+
+test('switching accounts during an in-flight MFA verification rejects stale verification and keeps replacement scope', async t => {
+  const verifyDeferred = deferred();
+  const f = await fixture(t, { mfa: {
+    getAuthenticatorAssuranceLevel: async () => assurance('aal1', 'aal2'),
+    challenge: async () => ({ data: { id: 'challenge-a' } }),
+    verify: () => verifyDeferred.promise,
+  } });
+  f.render();
+  f.emit('SIGNED_IN', protectedUser, 'token-a');
+  await tick();
+  assert.equal(f.render().mfaChallengeRequired, true);
+
+  const verifying = f.render().completeMfaChallenge(factor.id, '001234');
+  f.emit('SIGNED_IN', { id: 'b' }, 'token-b');
+  const scopeB = f.render().shoppingDraftScope;
+  verifyDeferred.resolve({ data: { user: protectedUser, access_token: 'elevated-a' } });
+  await assert.rejects(verifying, /changed/);
+  await tick();
+  assert.equal(f.render().user.id, 'b');
+  assert.equal(f.render().shoppingDraftScope, scopeB);
+  assert.equal(f.render().mfaChallengeRequired, false);
+});
+
+test('ordinary sign-in and reconnect for accounts without 2FA remain synchronous with zero assurance lookups', async t => {
+  let checks = 0;
+  const f = await fixture(t, { mfa: { getAuthenticatorAssuranceLevel: async () => { checks++; return assurance('aal1'); } } });
+  f.render();
+  f.emit('SIGNED_IN', { id: 'plain-user', factors: [] }, 'plain-token');
+  assert.equal(f.render().user.id, 'plain-user');
+  const scope = f.render().shoppingDraftScope;
+  assert.equal(scope.userId, 'plain-user');
+  f.setOnline(false);
+  assert.equal(f.render().user.id, 'plain-user');
+  f.setOnline(true);
+  assert.equal(f.render().user.id, 'plain-user');
+  assert.equal(f.render().shoppingDraftScope, scope);
+  await tick();
+  assert.equal(checks, 0);
+});
