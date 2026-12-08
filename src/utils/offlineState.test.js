@@ -430,3 +430,43 @@ test('sign-out clears shopping input batches, typed drafts, legacy drafts, and s
     }
   });
 });
+
+test('cached plan profile stores safe entitlement fields per account, recovers from IndexedDB, and clears on sign-out', async () => {
+  await withLocalStorage(async (storage) => {
+    const indexedDB = new IDBFactory();
+    let openRequest;
+    globalThis.window.indexedDB = { open: (...args) => { openRequest = indexedDB.open(...args); return openRequest; } };
+    const state = await freshOfflineState();
+
+    const saved = state.saveCachedPlanProfile('user-a', {
+      id: 'user-a',
+      plan: 'pro',
+      subscription_status: 'active',
+      stripe_customer_id: 'cus_secret',
+      subscription_id: 'sub_secret',
+      trial_ends: null,
+      is_admin: false,
+      platform_ai_enabled: true,
+      ai_reports_used: 3,
+    });
+    assert.equal(saved, true);
+    assert.equal(state.loadCachedPlanProfile('user-a')?.plan, 'pro');
+    assert.equal(state.loadCachedPlanProfile('user-a')?.subscription_status, 'active');
+    assert.equal('stripe_customer_id' in (state.loadCachedPlanProfile('user-a') || {}), false);
+    assert.equal('subscription_id' in (state.loadCachedPlanProfile('user-a') || {}), false);
+    assert.equal(state.loadCachedPlanProfile('user-b'), null);
+    assert.equal(state.saveCachedPlanProfile('user-a', { id: 'user-b', plan: 'pro' }), false);
+
+    // Wait for IndexedDB write commit, then clear localStorage to verify durable fallback.
+    await flushPromises();
+    const key = state.buildCachedPlanProfileKey('user-a');
+    storage.removeItem(key);
+    assert.equal(state.loadCachedPlanProfile('user-a'), null);
+    assert.equal((await state.readCachedPlanProfile('user-a'))?.plan, 'pro');
+
+    await state.clearOfflineDataForUser('user-a');
+    assert.equal(storage.getItem(key), null);
+    assert.equal(await state.readCachedPlanProfile('user-a'), null);
+    openRequest?.result?.close();
+  });
+});

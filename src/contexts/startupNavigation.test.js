@@ -52,10 +52,21 @@ function hookRuntime() {
     changed: () => changed, close() { slots.forEach(slot => slot?.cleanup?.()); } };
 }
 
-async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = false, focusRefresh = false, savedProject = null } = {}) {
+async function fixture(t, {
+  path = '/shopping',
+  savedPath = '/',
+  cachedAccess = false,
+  cachedPlanProfile = null,
+  cachedPlanRead = undefined,
+  focusRefresh = false,
+  savedProject = null,
+  online = true,
+} = {}) {
   const planHooks = hookRuntime(), appHooks = hookRuntime();
   let auth = { user: null, loading: true }, plan;
-  const requests = [], navigations = [], clearedProjects = [];
+  let isOnline = online;
+  let storedPlan = cachedPlanProfile;
+  const requests = [], navigations = [], clearedProjects = [], savedPlans = [];
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = Object.assign(new EventTarget(), {
     location: { pathname: path, search: '' }, setInterval: () => 1, clearInterval() {},
@@ -71,11 +82,21 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     .replace(/return \(\s*<PlanContext.Provider[\s\S]*?<\/PlanContext.Provider>\s*\);/, 'return value;');
   const renderPlan = vm.runInNewContext(`${planSource}\nPlanProvider`, {
     ...planHooks.hooks, ...planAccess, ...financeAccess, window, document,
+    navigator: { get onLine() { return isOnline; } },
     useAuth: () => auth, TRIAL_LENGTH_DAYS: 30, console: { error() {} },
     canAccessHouseholdToolsFromProfile: planAccess.canAccessHouseholdTools,
     canUsePlatformAiFromProfile: planAccess.canUsePlatformAi,
     hasBillingSyncPending: () => false, shouldRefreshAfterFocus: focusRefresh ? shouldRefreshAfterFocus : () => false,
     loadCachedHouseholdAccess: () => cachedAccess, saveCachedHouseholdAccess() {},
+    loadCachedPlanProfile: id => (storedPlan && (!storedPlan.id || storedPlan.id === id) ? storedPlan : null),
+    readCachedPlanProfile: async id => {
+      const candidate = cachedPlanRead !== undefined ? cachedPlanRead : storedPlan;
+      return candidate && (!candidate.id || candidate.id === id) ? candidate : null;
+    },
+    saveCachedPlanProfile: (id, data) => {
+      storedPlan = data ? { ...data, id } : null;
+      savedPlans.push({ id, plan: data?.plan ?? null });
+    },
     supabase: {
       rpc: kind => ({ single: () => enqueue(kind) }),
       from: table => ({ select: () => ({ eq: () => {
@@ -113,7 +134,9 @@ async function fixture(t, { path = '/shopping', savedPath = '/', cachedAccess = 
     throw new Error('Rendering did not settle');
   };
   t.after(() => { appHooks.close(); planHooks.close(); });
-  return { render, settle, navigations, requests, window, document, clearedProjects, get plan() { return plan; }, signIn(id = 'owner') { auth = { user: { id }, loading: false }; },
+  return { render, settle, navigations, requests, window, document, clearedProjects, savedPlans, get plan() { return plan; }, signIn(id = 'owner') { auth = { user: { id }, loading: false }; },
+    signInOffline(id = 'owner') { auth = { user: { id, isOfflineFallback: true }, loading: false }; },
+    setOnline(next) { isOnline = Boolean(next); },
     refreshIdentity() { auth = { ...auth, user: { ...auth.user } }; },
     signedOut() { auth = { user: null, loading: false }; },
     async resolveAccess(granted, profile = {}) {
@@ -300,4 +323,55 @@ test('AI usage acknowledgement and profile refresh share the latest-profile fenc
   staleWrite.resolve({ data: { id: 'owner', plan: 'pro', ai_reports_used: 2 }, error: null });
   assert.equal(await pendingIncrement, true, 'confirmed RPC success is retained even when its stale full-row update is suppressed');
   f.settle(); assert.equal(f.plan.effectivePlan, 'starter');
+});
+
+test('offline startup restores cached Pro plan and reconnecting refreshes live server truth immediately', async t => {
+  const f = await fixture(t, {
+    path: '/workspace',
+    online: false,
+    cachedAccess: true,
+    cachedPlanProfile: { id: 'owner', plan: 'pro', subscription_status: 'active', is_admin: false },
+  });
+  f.settle();
+  f.signInOffline('owner');
+  f.settle();
+  await tick();
+  f.settle();
+
+  assert.equal(f.plan.loading, false);
+  assert.equal(f.plan.effectivePlan, 'pro');
+  assert.equal(f.plan.isStarter, false);
+  assert.equal(f.requests.length, 0, 'offline startup must not issue profile RPCs');
+
+  f.setOnline(true);
+  f.window.dispatchEvent(new Event('online'));
+  assert.ok(f.requests.some(request => request.kind === 'get_or_create_current_user_profile'), 'reconnect bypasses throttle while unconfirmed');
+  await f.resolveAccess(true, { id: 'owner', plan: 'starter', subscription_status: 'canceled' });
+  f.settle();
+  assert.equal(f.plan.effectivePlan, 'starter');
+  assert.equal(f.savedPlans.at(-1)?.plan, 'starter');
+});
+
+test('failed initial profile load falls back to cached Pro plan instead of showing Starter paywall', async t => {
+  const f = await fixture(t, {
+    path: '/workspace',
+    online: true,
+    cachedPlanRead: { id: 'owner', plan: 'pro', subscription_status: 'active' },
+  });
+  f.settle();
+  f.signIn('owner');
+  f.settle();
+  const profileRequest = f.requests.find(request => request.kind === 'get_or_create_current_user_profile');
+  assert.ok(profileRequest);
+  profileRequest.resolve({ data: null, error: { message: 'Failed to fetch' } });
+  for (const request of f.requests.splice(0)) {
+    if (request !== profileRequest) request.resolve({ data: null, error: { message: 'Failed to fetch' } });
+  }
+  await tick();
+  await tick();
+  f.settle();
+
+  assert.equal(f.plan.loading, false);
+  assert.equal(f.plan.effectivePlan, 'pro');
+  assert.equal(f.plan.isStarter, false);
 });

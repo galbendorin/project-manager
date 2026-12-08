@@ -19,7 +19,10 @@ import {
 import { shouldRefreshAfterFocus } from '../utils/refreshThrottle';
 import {
   loadCachedHouseholdAccess,
+  loadCachedPlanProfile,
+  readCachedPlanProfile,
   saveCachedHouseholdAccess,
+  saveCachedPlanProfile,
 } from '../utils/offlineState';
 import {
   EMPTY_FINANCE_HOUSEHOLD_ACCESS,
@@ -118,6 +121,8 @@ export const PlanProvider = ({ children }) => {
   const [organizationAccess, setOrganizationAccess] = useState(null);
   const [hasSharedHouseholdProjectAccess, setHasSharedHouseholdProjectAccess] = useState(false);
   const [financeHouseholdAccess, setFinanceHouseholdAccess] = useState(EMPTY_FINANCE_HOUSEHOLD_ACCESS);
+  const isOfflineUserRef = useRef(Boolean(user?.isOfflineFallback));
+  isOfflineUserRef.current = Boolean(user?.isOfflineFallback);
   const lastExternalRefreshAtRef = useRef(0);
   const profileAccessResolvedRef = useRef(false);
   const householdAccessResolvedRef = useRef(false);
@@ -142,7 +147,23 @@ export const PlanProvider = ({ children }) => {
       return;
     }
 
+    const applyCachedProfileFallback = async () => {
+      if (profileAccessResolvedRef.current) return;
+      const localCached = loadCachedPlanProfile(userId);
+      if (localCached) {
+        if (current()) setProfile(localCached);
+        return;
+      }
+      const durableCached = await readCachedPlanProfile(userId);
+      if (durableCached && current()) setProfile(durableCached);
+    };
+
     try {
+      if (globalThis.navigator?.onLine === false) {
+        await applyCachedProfileFallback();
+        return;
+      }
+
       const { data, error } = await supabase
         .rpc('get_or_create_current_user_profile')
         .single();
@@ -151,12 +172,15 @@ export const PlanProvider = ({ children }) => {
 
       if (error) {
         console.error('Failed to load profile:', error);
+        await applyCachedProfileFallback();
       } else {
         profileAccessResolvedRef.current = true;
         setProfile(data);
+        saveCachedPlanProfile(userId, data);
       }
     } catch (err) {
       console.error('Profile load error:', err);
+      await applyCachedProfileFallback();
     } finally {
       if (current()) setProfileLoading(false);
     }
@@ -174,6 +198,10 @@ export const PlanProvider = ({ children }) => {
     }
 
     try {
+      if (globalThis.navigator?.onLine === false) {
+        return;
+      }
+
       const { count, error } = await supabase
         .from('projects')
         .select('id', { count: 'exact', head: true })
@@ -209,6 +237,10 @@ export const PlanProvider = ({ children }) => {
     }
 
     try {
+      if (globalThis.navigator?.onLine === false) {
+        return;
+      }
+
       const { data, error } = await supabase
         .rpc('get_my_finance_household_access')
         .single();
@@ -236,12 +268,12 @@ export const PlanProvider = ({ children }) => {
   // ── Count projects ──────────────────────────────────────────
   const loadProjectCount = useCallback(async () => {
     const session = accessSession.current;
-    if (session.userId !== userId || !session.active) return;
-    const requestId = ++projectCountRequestRef.current;
-    if (!userId) {
-      setProjectCount(0);
+    if (!userId || session.userId !== userId || !session.active) {
+      if (!userId) setProjectCount(0);
       return;
     }
+    if (globalThis.navigator?.onLine === false) return;
+    const requestId = ++projectCountRequestRef.current;
     const buildQuery = () => supabase
       .from('projects')
       .select('id', { count: 'exact', head: true })
@@ -305,7 +337,8 @@ export const PlanProvider = ({ children }) => {
       return;
     }
 
-    setProfile(null);
+    const shouldHydrateCachedPlan = globalThis.navigator?.onLine === false || isOfflineUserRef.current;
+    setProfile(shouldHydrateCachedPlan ? loadCachedPlanProfile(userId) : null);
     profileAccessResolvedRef.current = false;
     householdAccessResolvedRef.current = false;
     setHasSharedHouseholdProjectAccess(loadCachedHouseholdAccess(userId));
@@ -322,18 +355,20 @@ export const PlanProvider = ({ children }) => {
   const refreshProfileFromExternalChange = useCallback(({ force = false, reconnected = false } = {}) => {
     if (!userId) return;
 
+    const shouldBypassThrottle = force || (reconnected && !profileAccessResolvedRef.current);
     const now = Date.now();
-    if (!force && !shouldRefreshAfterFocus(lastExternalRefreshAtRef.current, now, PROFILE_REFRESH_FRESHNESS_MS)) {
+    if (!shouldBypassThrottle && !shouldRefreshAfterFocus(lastExternalRefreshAtRef.current, now, PROFILE_REFRESH_FRESHNESS_MS)) {
       if (reconnected) void loadOrganizationMemberships();
       return;
     }
 
     lastExternalRefreshAtRef.current = now;
     void loadProfile();
+    if (reconnected && !profileAccessResolvedRef.current) void loadProjectCount();
     void loadHouseholdProjectAccess();
     void loadFinanceHouseholdAccess();
     void loadOrganizationMemberships();
-  }, [userId, loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadOrganizationMemberships, loadProfile]);
+  }, [userId, loadFinanceHouseholdAccess, loadHouseholdProjectAccess, loadOrganizationMemberships, loadProfile, loadProjectCount]);
 
   useEffect(() => {
     if (!userId || typeof window === 'undefined') return undefined;
