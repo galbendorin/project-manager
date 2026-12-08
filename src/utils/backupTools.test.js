@@ -11,7 +11,17 @@ import { promisify } from 'node:util';
 import {
   parseVerifyArgs,
   verifyProjectBackupDir,
+  verifyWorkspaceBackupDir,
 } from '../../scripts/verify-project-backup.mjs';
+import {
+  SERVER_ONLY_SKIPPED_TABLES,
+  WORKSPACE_BACKUP_TABLES,
+  WORKSPACE_MANIFEST_FORMAT,
+  parseWorkspaceBackupArgs,
+  isMissingRelationError,
+  fetchAllTableRows,
+  writeWorkspaceBackupBundle,
+} from '../../scripts/backup_workspace_tables.mjs';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -324,6 +334,296 @@ test('encrypted project backup bundle decrypts, passes checksum verification, an
         await db.close();
       }
     }
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('WORKSPACE_BACKUP_TABLES covers all 39 readable non-project workspace tables', () => {
+  assert.equal(WORKSPACE_BACKUP_TABLES.length, 39);
+  assert.equal(WORKSPACE_BACKUP_TABLES.includes('projects'), false);
+  for (const skipped of SERVER_ONLY_SKIPPED_TABLES) {
+    assert.equal(WORKSPACE_BACKUP_TABLES.includes(skipped), false);
+  }
+  for (const expectedTable of [
+    'manual_todos',
+    'task_eisenhower_preferences',
+    'task_board_cards',
+    'task_card_checklists',
+    'meal_library_meals',
+    'meal_plan_weeks',
+    'weekly_timesheets',
+    'time_entries',
+    'habit_items',
+    'weight_entries',
+    'baby_feed_entries',
+    'finance_budget_items',
+    'profiles',
+    'project_members',
+  ]) {
+    assert.equal(WORKSPACE_BACKUP_TABLES.includes(expectedTable), true);
+  }
+});
+
+test('parseWorkspaceBackupArgs parses flags and rejects invalid inputs', () => {
+  const parsed = parseWorkspaceBackupArgs(['--out-dir', '/tmp/ws-out', '--page-size=500']);
+  assert.equal(parsed.outDir, path.resolve('/tmp/ws-out'));
+  assert.equal(parsed.pageSize, 500);
+
+  assert.throws(() => parseWorkspaceBackupArgs(['--out-dir']), /Missing value for --out-dir/);
+  assert.throws(() => parseWorkspaceBackupArgs(['--page-size', '0']), /Invalid --page-size/);
+  assert.throws(() => parseWorkspaceBackupArgs(['--unknown']), /Unknown argument/);
+});
+
+test('fetchAllTableRows paginates, enforces exact count, handles missing_relation, and fails on RLS error', async () => {
+  const allRows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
+  const ranges = [];
+  const paginatedClient = {
+    from(table) {
+      assert.equal(table, 'manual_todos');
+      return {
+        select(cols, opts) {
+          assert.equal(cols, '*');
+          assert.deepEqual(opts, { count: 'exact' });
+          return {
+            async range(from, to) {
+              ranges.push([from, to]);
+              return { data: allRows.slice(from, to + 1), error: null, count: allRows.length };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const exported = await fetchAllTableRows(paginatedClient, 'manual_todos', { pageSize: 2 });
+  assert.deepEqual(ranges, [
+    [0, 1],
+    [2, 3],
+    [4, 5],
+  ]);
+  assert.equal(exported.status, 'exported');
+  assert.equal(exported.rowCount, 5);
+  assert.equal(exported.expectedCount, 5);
+  assert.deepEqual(exported.rows, allRows);
+
+  const countMismatchClient = {
+    from() {
+      return {
+        select() {
+          return {
+            async range() {
+              return { data: [{ id: 1 }], error: null, count: 3 };
+            },
+          };
+        },
+      };
+    },
+  };
+  await assert.rejects(
+    () => fetchAllTableRows(countMismatchClient, 'manual_todos', { pageSize: 1000 }),
+    /Row count mismatch/
+  );
+
+  for (const missingErr of [
+    { code: '42P01', message: 'relation "public.future_table" does not exist' },
+    { code: 'PGRST205', message: "Could not find the table 'public.future_table' in the schema cache" },
+  ]) {
+    assert.equal(isMissingRelationError(missingErr), true);
+    const missingClient = {
+      from() {
+        return {
+          select() {
+            return {
+              async range() {
+                return { data: null, error: missingErr, count: null };
+              },
+            };
+          },
+        };
+      },
+    };
+    const missingResult = await fetchAllTableRows(missingClient, 'future_table');
+    assert.equal(missingResult.status, 'missing_relation');
+    assert.equal(missingResult.rowCount, 0);
+    assert.deepEqual(missingResult.rows, []);
+  }
+
+  const rlsClient = {
+    from() {
+      return {
+        select() {
+          return {
+            async range() {
+              return {
+                data: null,
+                error: { code: '42501', message: 'permission denied for table manual_todos' },
+                count: null,
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  await assert.rejects(() => fetchAllTableRows(rlsClient, 'manual_todos'), /Failed exporting table manual_todos \(42501\)/);
+});
+
+test('writeWorkspaceBackupBundle and verifyWorkspaceBackupDir detect tampering and traversal', async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'pmw-ws-verify-'));
+  const wsDir = path.join(workDir, 'workspace-data');
+
+  try {
+    const summary = writeWorkspaceBackupBundle({
+      outDir: wsDir,
+      exportedAt: '2026-12-08T21:00:00.000Z',
+      results: [
+        {
+          table: 'manual_todos',
+          status: 'exported',
+          rowCount: 2,
+          expectedCount: 2,
+          rows: [
+            { id: 't1', title: 'Buy milk' },
+            { id: 't2', title: 'Book flights' },
+          ],
+        },
+        {
+          table: 'baby_profiles',
+          status: 'missing_relation',
+          rowCount: 0,
+          expectedCount: 0,
+          rows: [],
+          errorCode: 'PGRST205',
+        },
+      ],
+    });
+
+    assert.equal(summary.format, WORKSPACE_MANIFEST_FORMAT);
+    assert.equal(summary.tableCount, 2);
+    assert.equal(summary.exportedTableCount, 1);
+    assert.equal(summary.missingRelationCount, 1);
+    assert.equal(summary.totalRowCount, 2);
+
+    const verified = await verifyWorkspaceBackupDir(wsDir);
+    assert.equal(verified.ok, true);
+    assert.equal(verified.tableCount, 2);
+    assert.equal(verified.exportedTableCount, 1);
+    assert.equal(verified.missingRelationCount, 1);
+    assert.equal(verified.totalRowCount, 2);
+
+    const manifestPath = path.join(wsDir, 'manifest.json');
+    const originalManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+
+    // Tampered table file fails SHA-256 verification.
+    const todoFilePath = path.join(wsDir, 'tables/manual_todos.json');
+    const originalTodoText = await readFile(todoFilePath, 'utf8');
+    await writeFile(todoFilePath, `${originalTodoText} `, 'utf8');
+    await assert.rejects(() => verifyWorkspaceBackupDir(wsDir), /Checksum mismatch/);
+    await writeFile(todoFilePath, originalTodoText, 'utf8');
+
+    // Path traversal entry fails.
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        ...originalManifest,
+        files: [{ ...originalManifest.files[0], file: '../outside.json' }, originalManifest.files[1]],
+      }),
+      'utf8'
+    );
+    await assert.rejects(() => verifyWorkspaceBackupDir(wsDir), /escapes target directory/);
+
+    // Missing manifest fails.
+    await rm(manifestPath);
+    await assert.rejects(() => verifyWorkspaceBackupDir(wsDir), /Invalid or missing workspace manifest\.json/);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('encrypted project and workspace backup bundle passes tar+openssl round-trip verification', async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'pmw-full-roundtrip-'));
+  const sourceDir = path.join(workDir, 'source');
+  const recoveredDir = path.join(workDir, 'recovered');
+  const archivePath = path.join(workDir, 'pmw-projects-backup.tar.gz.enc');
+  const passphrase = 'combined-roundtrip-passphrase';
+  const ownerId = '33333333-3333-4333-8333-333333333333';
+
+  try {
+    writeProjectBackupBundle(
+      [
+        {
+          id: '44444444-4444-4444-8444-444444444444',
+          name: 'Combined Backup Project',
+          user_id: ownerId,
+          tasks: [],
+          registers: {},
+        },
+      ],
+      {
+        outDir: sourceDir,
+        userId: ownerId,
+        exportedAt: '2026-12-08T21:00:00.000Z',
+      }
+    );
+
+    writeWorkspaceBackupBundle({
+      outDir: path.join(sourceDir, 'workspace-data'),
+      exportedAt: '2026-12-08T21:00:00.000Z',
+      results: [
+        {
+          table: 'manual_todos',
+          status: 'exported',
+          rowCount: 1,
+          expectedCount: 1,
+          rows: [{ id: 'todo-1', title: 'Keep shopping synced' }],
+        },
+      ],
+    });
+
+    await execFileAsync(
+      'bash',
+      [
+        '-eo',
+        'pipefail',
+        '-c',
+        'tar -czf - -C "$1" . | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_PASSPHRASE -out "$2"',
+        '--',
+        sourceDir,
+        archivePath,
+      ],
+      { env: { ...process.env, BACKUP_ENCRYPTION_PASSPHRASE: passphrase } }
+    );
+
+    await mkdir(recoveredDir, { recursive: true, mode: 0o700 });
+    await execFileAsync(
+      'bash',
+      [
+        '-eo',
+        'pipefail',
+        '-c',
+        'openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$1" | tar -xzf - -C "$2"',
+        '--',
+        archivePath,
+        recoveredDir,
+      ],
+      { env: { ...process.env, BACKUP_ENCRYPTION_PASSPHRASE: passphrase } }
+    );
+
+    const verified = await verifyProjectBackupDir(recoveredDir);
+    assert.equal(verified.ok, true);
+    assert.equal(verified.fileCount, 1);
+    assert.deepEqual(verified.workspace, {
+      tableCount: 1,
+      exportedTableCount: 1,
+      missingRelationCount: 0,
+      totalRowCount: 1,
+    });
+
+    const recoveredTodos = JSON.parse(
+      await readFile(path.join(recoveredDir, 'workspace-data', 'tables', 'manual_todos.json'), 'utf8')
+    );
+    assert.deepEqual(recoveredTodos.rows, [{ id: 'todo-1', title: 'Keep shopping synced' }]);
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

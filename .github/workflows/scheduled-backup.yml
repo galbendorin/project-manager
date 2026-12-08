@@ -123,6 +123,7 @@ jobs:
           rm -rf "$BACKUP_OUT" "$ARCHIVE_OUT" "$ROUNDTRIP_DIR"
 
           npm run backup:projects -- --out-dir "$BACKUP_OUT"
+          npm run backup:workspace -- --out-dir "$BACKUP_OUT/workspace-data"
           npm run backup:verify -- "$BACKUP_OUT"
 
           tar -czf - -C "$BACKUP_OUT" . \
@@ -134,8 +135,8 @@ jobs:
           VERIFY_SUMMARY="$(npm run backup:verify -- --dir "$ROUNDTRIP_DIR" | tail -n 1)"
           echo "Encrypted archive round-trip verified: $VERIFY_SUMMARY"
           {
-            echo "### Encrypted Project Backup Created & Verified"
-            echo "Decryption and SHA-256 manifest verification passed before artifact upload."
+            echo "### Encrypted Project & Workspace Backup Created & Verified"
+            echo "Decryption and SHA-256 manifest verification (projects + workspace tables) passed before artifact upload."
           } >> "$GITHUB_STEP_SUMMARY"
 
           chmod 600 "$ARCHIVE_OUT"
