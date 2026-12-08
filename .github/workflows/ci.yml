@@ -23,6 +23,42 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Dependency audit (report-only)
+        run: |
+          node -e '
+          const { spawnSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const run = (args) => {
+            const res = spawnSync("npm", args, { encoding: "utf8" });
+            try { return JSON.parse(res.stdout || "{}"); } catch { return null; }
+          };
+          const prod = run(["audit", "--omit=dev", "--json"]);
+          const all = run(["audit", "--json"]);
+          const sum = (report) => report?.metadata?.vulnerabilities || null;
+          const p = sum(prod), a = sum(all);
+          if (!p || !a) {
+            console.log("::warning::npm audit report-only check did not receive valid JSON from registry.");
+            process.exit(0);
+          }
+          const lines = [
+            "### Dependency Audit (Report-Only)",
+            "| Scope | Critical | High | Moderate | Low | Total |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            `| Production (\`--omit=dev\`) | ${p.critical ?? 0} | ${p.high ?? 0} | ${p.moderate ?? 0} | ${p.low ?? 0} | ${p.total ?? 0} |`,
+            `| All dependencies | ${a.critical ?? 0} | ${a.high ?? 0} | ${a.moderate ?? 0} | ${a.low ?? 0} | ${a.total ?? 0} |`,
+          ];
+          const prodHighOrCrit = Object.entries(prod.vulnerabilities || {})
+            .filter(([, v]) => v?.severity === "critical" || v?.severity === "high")
+            .map(([name, v]) => `${name} (${v.severity})`);
+          if (prodHighOrCrit.length) {
+            lines.push("", `Production high/critical advisories: ${prodHighOrCrit.join(", ")}`);
+            console.log(`::warning::Production dependencies have ${p.critical ?? 0} critical and ${p.high ?? 0} high advisories (report-only audit): ${prodHighOrCrit.join(", ")}`);
+          }
+          const text = lines.join("\n") + "\n";
+          console.log(text);
+          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          '
+
       - name: Run unit tests
         run: npm run test:ci
 
