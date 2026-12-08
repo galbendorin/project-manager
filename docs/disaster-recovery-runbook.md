@@ -9,12 +9,12 @@ This runbook documents PM Workspace backup coverage, recovery objectives, automa
 | Tier | Target RPO | Target RTO | Source & Schedule |
 | --- | --- | --- | --- |
 | **Core Supabase database** | Managed Supabase daily backup (or PITR on Pro+) | < 2 hours | Supabase Platform Backups |
-| **Project JSON snapshots** | 7 days | < 30 minutes | Automated Sunday 03:00 UTC workflow (`.github/workflows/scheduled-backup.yml`) or `scripts/weekly_backup.sh` |
+| **Project JSON snapshots** | 24 hours (daily) | < 30 minutes | Automated daily 03:00 UTC workflow (`.github/workflows/scheduled-backup.yml`) or `scripts/weekly_backup.sh` |
 | **Household full-schema export (Q12)** | Monthly manual export | < 1 hour (isolated target) | `scripts/household-backup.mjs` + `scripts/verify-household-restore.mjs` |
 | **Application & serverless runtime** | 0 (Git `main` + Vercel immutable deploys) | < 10 minutes | `vercel rollback` / `git revert` on `main` |
 
-### Automated Weekly Schedule
-Every Sunday at **03:00 UTC** (or on manual dispatch via Actions → **Scheduled Backup & DR Rehearsal**):
+### Automated Daily Schedule
+Every day at **03:00 UTC** (or on manual dispatch via Actions → **Scheduled Backup & DR Rehearsal**):
 1. Installs isolated PostgreSQL (`@electric-sql/pglite@0.5.8`) and runs the full Q12 export/restore rehearsal + checksum verification tests (`scripts/household-backup.test.mjs`, `src/utils/backupTools.test.js`).
 2. Probes live `https://pmworkspace.com/api/health` (or `vars.PRODUCTION_HEALTH_URL`) to confirm `status === "ok"` and live Supabase connectivity.
 3. If the GitHub backup secrets are configured, runs `npm run backup:projects`, validates checksums via `npm run backup:verify`, encrypts the archive (`AES-256-CBC` with PBKDF2 `100000` iterations), deletes plaintext files immediately, and uploads `pmw-projects-backup.tar.gz.enc` with 30-day retention.
@@ -126,18 +126,18 @@ Use this when `/api/health` fails, `/api/client-error` spikes in Vercel Logs, or
 
 ---
 
-## 4. Setup Checklist for Automated Weekly Backups
+## 4. Setup Checklist for Automated Backups
 
-### Option 1 — GitHub Actions Encrypted Weekly Artifact (Recommended)
+### Option 1 — GitHub Actions Encrypted Daily Artifact (Recommended)
 Configure these **GitHub Repository Secrets** (`Settings → Secrets and variables → Actions`):
 1. `VITE_SUPABASE_URL` — Supabase project URL
 2. `VITE_SUPABASE_ANON_KEY` — Supabase anon public key
-3. `BACKUP_USER_EMAIL` — Target project-owner email (`backup_projects.cjs` only exports `projects` rows where `projects.user_id` equals this user's Auth UUID; an empty service account exports `0` projects, and other users' or non-owned organisation projects are excluded; password sign-in obtains an AAL1 session)
+3. `BACKUP_USER_EMAIL` — Target project-owner email (`backup_projects.cjs` only exports `projects` rows where `projects.user_id` equals this user's Auth UUID; an empty service account exports `0` projects, and other users' or non-owned organisation projects are excluded; password sign-in obtains an AAL1 session, which works under opt-in MFA RLS — if RLS ever enforces `aal2` on `projects`, migrate automated exports to a server-side/service-role runner)
 4. `BACKUP_USER_PASSWORD` — Password for that account
 5. `BACKUP_ENCRYPTION_PASSPHRASE` — High-entropy passphrase stored in your password manager (required; the workflow refuses to run unencrypted if any backup credential is set)
 
 *(Optional Repository Variable)*:
-- `PRODUCTION_HEALTH_URL` — Overrides the default `https://pmworkspace.com/api/health` target probed on weekly runs.
+- `PRODUCTION_HEALTH_URL` — Overrides the default `https://pmworkspace.com/api/health` target probed on scheduled runs.
 
 ### Option 2 — Local macOS `launchd` Schedule
 `scripts/weekly_backup.sh` resolves the repo directory dynamically, keeps the newest 8 timestamped folders under `backups/`, runs `npm run backup:verify`, and logs to `backups/logs/weekly-backup.log` using credentials in `.env` (gitignored).
