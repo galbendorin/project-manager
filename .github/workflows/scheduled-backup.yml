@@ -2,8 +2,8 @@ name: Scheduled Backup & DR Rehearsal
 
 on:
   schedule:
-    # Weekly Sunday at 03:00 UTC
-    - cron: '0 3 * * 0'
+    # Daily at 03:00 UTC
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       run_project_backup:
@@ -75,7 +75,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run and encrypt weekly project backup (when configured)
+      - name: Run and encrypt daily project backup (when configured)
         id: encrypted_backup
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
