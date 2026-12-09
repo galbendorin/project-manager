@@ -12,11 +12,14 @@
 - `npm run dev`
 - `npm run build`
 - `npm run test:ci`
+- `npm run test:sql` (isolated PGlite SQL & RLS suite matching CI)
+- `npm run smoke:shopping` (isolated synthetic browser smoke at 390px & 1280px)
+- `npm run release:preflight` (full local preflight; pass `--skip-smoke` when live credentials are absent)
 - `npm run preview`
 
 ## Working Rules
 - Search with `rg` and `rg --files`.
-- Use `apply_patch` for manual code edits.
+- Make narrow, targeted file edits using your workspace edit tools (`replace_file_content` / `write_to_file` in Antigravity, `apply_patch` in Codex).
 - Check `git status --short` before staging.
 - Never revert or stage unrelated worktree changes.
 - Keep changes narrow and task-shaped. Avoid broad refactors unless the request calls for them.
@@ -80,4 +83,4 @@
    - The active Vercel project is `project-manager-app` (NOT the legacy `project-manager` project).
    - `PLATFORM_AI_KEY` is set in Production but missing in Preview (`USDA_FDC_API_KEY` is missing in both, falling back to `DEMO_KEY` / starter catalog / DB cache).
    - Production endpoints in `api/` use `strictShared: true` rate limiting (`check_api_rate_limit` RPC). Always flag any new SQL migration in `scripts/sql/` or Vercel environment variable requirement before deployment.
-5. **Peer Review & Hosted CI**: Also follow `.agents/rules/pm-workspace-peer-review.md` for branch hygiene, synthetic browser checks, and hosted GitHub Actions CI verification before and after merge.
+5. **Peer Review & Hosted CI**: Also follow `.agents/rules/pm-workspace-peer-review.md` for branch hygiene, synthetic browser checks, and hosted GitHub Actions CI verification before and after merge. In Antigravity, `.agents/hooks.json` enforces deterministic pre-execution checks for direct pushes to `main`, legacy folders, April 15 household SQL, unsafe PostgreSQL `REVOKE` statements, and client secret leaks (see `docs/agent-setup.md`).

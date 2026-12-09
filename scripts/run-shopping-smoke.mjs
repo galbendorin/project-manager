@@ -3,6 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { startShoppingSmokeServer } from './shopping-smoke/server.mjs';
 import { runShoppingJourney } from './shopping-smoke/journey.mjs';
+import { resolveSmokeBrowserPath } from './smoke-browser-path.mjs';
 
 const output = path.resolve(process.env.SHOPPING_SMOKE_OUTPUT || 'tmp/shopping-smoke');
 const proveFailure = process.argv.includes('--prove-failure');
@@ -13,8 +14,21 @@ try {
   server = await startShoppingSmokeServer({ port: 0 });
   const address = server.httpServer.address();
   const baseUrl = `http://127.0.0.1:${address.port}/`;
-  browser = await chromium.launch({ headless: true, ...(process.env.SMOKE_BROWSER_PATH
-    ? { executablePath: process.env.SMOKE_BROWSER_PATH } : {}) });
+  const playwrightPath = (() => {
+    try {
+      return chromium.executablePath();
+    } catch {
+      return '';
+    }
+  })();
+  const browserPath = resolveSmokeBrowserPath({
+    env: process.env,
+    playwrightExecutablePath: playwrightPath,
+  });
+  browser = await chromium.launch({
+    headless: true,
+    ...(browserPath ? { executablePath: browserPath } : {}),
+  });
   for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 }]) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();

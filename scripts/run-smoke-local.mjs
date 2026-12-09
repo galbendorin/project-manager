@@ -4,6 +4,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveSmokeBrowserPath } from './smoke-browser-path.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const localEnvPath = path.join(repoRoot, '.env.smoke.local');
@@ -44,31 +45,6 @@ const readLocalSmokeEnv = () => {
   return env;
 };
 
-const canExecute = (candidate) => {
-  if (!candidate) return false;
-
-  try {
-    fs.accessSync(candidate, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const resolveBrowserPath = (env) => {
-  if (env.SMOKE_BROWSER_PATH) return env.SMOKE_BROWSER_PATH;
-
-  const candidates = [
-    path.join(os.tmpdir(), 'ms-playwright/chromium_headless_shell-1217/chrome-headless-shell-mac-arm64/chrome-headless-shell'),
-    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium_headless_shell-1217/chrome-headless-shell-mac-arm64/chrome-headless-shell'),
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ];
-
-  return candidates.find(canExecute) || '';
-};
-
 const localEnv = readLocalSmokeEnv();
 const childEnv = {
   ...process.env,
@@ -78,7 +54,7 @@ const childEnv = {
 childEnv.SMOKE_BASE_URL = childEnv.SMOKE_BASE_URL || 'https://pmworkspace.com';
 childEnv.SMOKE_REPORT_PATH = childEnv.SMOKE_REPORT_PATH || path.join(smokeOutputDir, 'smoke-report.json');
 childEnv.SMOKE_SCREENSHOT_DIR = childEnv.SMOKE_SCREENSHOT_DIR || path.join(smokeOutputDir, 'screens');
-childEnv.SMOKE_BROWSER_PATH = resolveBrowserPath(childEnv);
+childEnv.SMOKE_BROWSER_PATH = resolveSmokeBrowserPath({ env: childEnv });
 
 console.log(`Smoke base URL: ${childEnv.SMOKE_BASE_URL}`);
 console.log(`Smoke account: ${childEnv.SMOKE_EMAIL ? 'configured' : 'missing'}`);

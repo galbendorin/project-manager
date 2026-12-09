@@ -2,15 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { chromium } from 'playwright-core';
+import { getSmokeBrowserCandidates } from './smoke-browser-path.mjs';
 
 const DEFAULT_BASE_URL = 'https://pmworkspace.com';
 const DEFAULT_VIEWPORT = { width: 1440, height: 1080 };
 const DEFAULT_TIMEOUT_MS = 20000;
-const DEFAULT_BROWSER_CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-];
 
 const parseArgs = (argv) => {
   const options = {};
@@ -54,9 +50,19 @@ const headless = String(args.headless || process.env.SMOKE_HEADLESS || 'true').t
 const timeoutMs = Number(args.timeout || process.env.SMOKE_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
 
 const resolveBrowserCandidates = async () => {
+  const playwrightPath = (() => {
+    try {
+      return chromium.executablePath();
+    } catch {
+      return '';
+    }
+  })();
   const candidates = executablePath
     ? [executablePath]
-    : DEFAULT_BROWSER_CANDIDATES;
+    : getSmokeBrowserCandidates({
+        env: process.env,
+        playwrightExecutablePath: playwrightPath,
+      });
   const available = [];
 
   for (const candidate of candidates) {
