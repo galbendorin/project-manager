@@ -60,3 +60,24 @@
 - Use `design_partner` before or during larger UI polish work.
 - Use `reviewer` for risky changes, regressions, or pre-push checks.
 - Use `browser_debugger` when a layout or interaction issue needs reproduction evidence.
+
+## Permanent Architecture & Safety Guardrails
+1. **Source of Truth**: Always work only inside the active `project-manager` repository checkout (in Antigravity Remote Agents, the attached `galbendorin/project-manager` workspace; on macOS, `/Users/doringalben/Documents/project-manager`). Never use legacy folders (`/Users/doringalben/Documents/New project 2` or `/tmp/project-manager-publish`) for active edits.
+2. **Branch Safety**: `main` is live production (Vercel auto-deploys from `main`). Work on `codex/stability` or dedicated feature branches first, verify with `npm run test:ci`, `TZ=Europe/London node --experimental-vm-modules --test scripts/regressions/*.test.mjs`, and `npm run build`, and never revert or stage unrelated worktree changes.
+3. **High-Risk Files & Handover Mandates (Nov 15, 2026)**:
+   - **Household Authorization (Q08)**: Production Supabase sharing rules evolved beyond `scripts/sql/2026-04-15_share_meal_planner_with_shopping_list.sql` (preserving shared recipes and Shopping access alongside personal Meal Plan writes, Q08 composite FKs in `2026-09-30_guard_household_meal_relationships.sql`, and server-only grants). **NEVER** rerun the old April 15 sharing script or restore older sharing policies.
+   - **PostgreSQL Function Grants**: `REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC` does not remove explicit grants to `anon` or `authenticated`. Always explicitly `REVOKE ALL ON FUNCTION ... FROM PUBLIC, anon, authenticated;` before granting back to `authenticated` or `service_role`.
+   - **No Silent Destructive Fallbacks**:
+     - Shopping `v3` (`apply_shopping_list_add_v3` / `reconcile_shopping_contribution_v1`) must never fall back to `v2` or direct table writes.
+     - Recipe editing (`update_meal_recipe_atomic`) must never fall back to delete-then-insert.
+     - Task plan promotion (`promote_task_to_project_plan_v1` / `return_task_from_project_plan_v1`) must never bypass reciprocal provenance triggers or trigger a duplicate autosave.
+   - **Grocery Batch Compatibility**: Live Supabase `excluded_draft_signatures` is `jsonb`, while the older replacement RPC accepts `text[]`. The client-side fallback in `useMealPlannerData.js` is deliberate—never remove it until DB and client are updated and tested together.
+   - **Offline Shopping, IndexedDB & Safari PWA**: Preserve saved drafts, retry IDs, and account boundaries (`AccountAppBoundary.jsx`, `shoppingDraftOwner.js`). Ordinary IndexedDB journal readers must open without pinning version 1 so feature-OFF rollback (`VITE_SHOPPING_DURABLE_CREATES=false`) remains safe. Never instruct users or tests to clear Safari data or reinstall the Home Screen app as a troubleshooting step.
+   - `src/components/MealPlannerView.jsx` and `src/hooks/useMealPlannerData.js`: Keep edits surgical; preserve schema fallback logic and run `mealPlanner.test.js` + `shoppingListViewState.test.js`.
+   - `src/hooks/projectData/useProjectPersistence.js`: Preserve optimistic locking (`version`) and `directProjectMutations.js` RPC queue behavior.
+   - `src/components/mobile/MobileRegisterList.jsx`: Still actively used by `RegisterView.jsx` on mobile viewports—never treat it as dead code.
+4. **Vercel Environment & Projects**:
+   - The active Vercel project is `project-manager-app` (NOT the legacy `project-manager` project).
+   - `PLATFORM_AI_KEY` is set in Production but missing in Preview (`USDA_FDC_API_KEY` is missing in both, falling back to `DEMO_KEY` / starter catalog / DB cache).
+   - Production endpoints in `api/` use `strictShared: true` rate limiting (`check_api_rate_limit` RPC). Always flag any new SQL migration in `scripts/sql/` or Vercel environment variable requirement before deployment.
+5. **Peer Review & Hosted CI**: Also follow `.agents/rules/pm-workspace-peer-review.md` for branch hygiene, synthetic browser checks, and hosted GitHub Actions CI verification before and after merge.
