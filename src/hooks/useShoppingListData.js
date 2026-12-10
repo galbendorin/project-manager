@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { isLikelyNetworkError } from '../utils/connectivity';
 import {
   applyShoppingQueueToTodos,
+  fetchPaginatedShoppingTodos,
   hasCachedShoppingTodos,
   pickPreferredShoppingProject,
 } from '../utils/shoppingListViewState';
@@ -427,25 +428,25 @@ export function useShoppingListData({
     const revision = localRevision.current;
     const version = cacheVersion(loadShoppingOfflineState(currentUserId), selectedProject.id);
     let selectClause = supportsShoppingFields ? manualTodoSelect : legacyManualTodoSelect;
-    let { data, error } = await supabase
-      .from('manual_todos')
-      .select(selectClause)
-      .eq('project_id', selectedProject.id)
-      .order('status', { ascending: true })
-      .order('created_at', { ascending: true });
+    const fetchProjectRows = (clause) => fetchPaginatedShoppingTodos({
+      isCurrent: current,
+      createQuery: () => supabase
+        .from('manual_todos')
+        .select(clause, { count: 'exact' })
+        .eq('project_id', selectedProject.id)
+        .order('status', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false }),
+    });
+    let { data, error, cancelled } = await fetchProjectRows(selectClause);
 
-    if (!current()) return;
+    if (cancelled || !current()) return;
 
     if (error && supportsShoppingFields && isMissingSchemaFieldError(error, shoppingExtraFields)) {
       setSupportsShoppingFields(false);
       selectClause = legacyManualTodoSelect;
-      ({ data, error } = await supabase
-        .from('manual_todos')
-        .select(selectClause)
-        .eq('project_id', selectedProject.id)
-        .order('status', { ascending: true })
-        .order('created_at', { ascending: true }));
-      if (!current()) return;
+      ({ data, error, cancelled } = await fetchProjectRows(selectClause));
+      if (cancelled || !current()) return;
     }
 
     cachedState = loadShoppingOfflineState(currentUserId);

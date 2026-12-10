@@ -65,30 +65,69 @@ export function useShoppingListActions({
   const loadLatestOpenTodos = useCallback(async (projectId) => {
     if (!projectId) return [];
 
-    let selectClause = getSelectClause();
-    let result = await supabase
-      .from('manual_todos')
-      .select(selectClause)
-      .eq('project_id', projectId)
-      .neq('status', 'Done')
-      .order('created_at', { ascending: true });
-
-    if (result.error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(result.error, shoppingExtraFields)) {
-      supportsShoppingFieldsRef.current = false;
-      selectClause = legacyManualTodoSelect;
-      result = await supabase
+    const pageSize = 1000;
+    const maxPages = 50;
+    const fetchPage = (clause, offset) => {
+      let query = supabase
         .from('manual_todos')
-        .select(selectClause)
+        .select(clause, { count: 'exact' })
         .eq('project_id', projectId)
         .neq('status', 'Done')
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+      const supportsRange = typeof query?.range === 'function';
+      if (supportsRange) {
+        query = query.range(offset, offset + pageSize - 1);
+      }
+      return Promise.resolve(query).then((result) => ({ ...result, supportsRange }));
+    };
+
+    const collected = [];
+    const seenIds = new Set();
+    let offset = 0;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      let selectClause = getSelectClause();
+      let result = await fetchPage(selectClause, offset);
+
+      if (result.error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(result.error, shoppingExtraFields)) {
+        supportsShoppingFieldsRef.current = false;
+        selectClause = legacyManualTodoSelect;
+        result = await fetchPage(selectClause, offset);
+      }
+
+      if (result.error) {
+        throw result.error;
+      }
+
+      const rows = Array.isArray(result.data) ? result.data : [];
+      for (const row of rows) {
+        if (row?.id) {
+          if (seenIds.has(row.id)) continue;
+          seenIds.add(row.id);
+        }
+        collected.push(row);
+      }
+      offset += rows.length;
+
+      if (!result.supportsRange || rows.length === 0) {
+        return collected.map(mapManualTodoRow);
+      }
+
+      const total = typeof result.count === 'number' && Number.isFinite(result.count) && result.count >= 0
+        ? result.count
+        : null;
+      if (total !== null) {
+        if (offset >= total) return collected.map(mapManualTodoRow);
+        continue;
+      }
+
+      if (rows.length < pageSize) {
+        return collected.map(mapManualTodoRow);
+      }
     }
 
-    if (result.error) {
-      throw result.error;
-    }
-
-    return (result.data || []).map(mapManualTodoRow);
+    throw new Error('Shopping List has too many open items to confirm right now.');
   }, [getSelectClause, isMissingSchemaFieldError, legacyManualTodoSelect, mapManualTodoRow, shoppingExtraFields]);
 
   const clearPendingCompletion = useCallback(() => {

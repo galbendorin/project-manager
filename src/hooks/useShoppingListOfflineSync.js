@@ -8,6 +8,7 @@ import { notifyShoppingListSubscribers } from '../utils/pushNotifications';
 import { replaceQueuedTargetId } from '../utils/offlineQueue';
 import {
   applyShoppingQueueToTodos,
+  fetchPaginatedShoppingTodos,
   findUncertainShoppingCreateMatch,
   getShoppingOfflineReadinessState,
   getShoppingQueueSyncDetail,
@@ -126,14 +127,18 @@ export function useShoppingListOfflineSync({
     let client;
     const refreshProjectTodos = async (projectId) => {
       if (!projectId || !current()) return [];
-      const { data, error } = await client
-        .from('manual_todos')
-        .select(SHOPPING_MANUAL_TODO_SELECT)
-        .eq('project_id', projectId)
-        .order('status', { ascending: true })
-        .order('created_at', { ascending: true });
+      const { data, error, cancelled } = await fetchPaginatedShoppingTodos({
+        isCurrent: current,
+        createQuery: () => client
+          .from('manual_todos')
+          .select(SHOPPING_MANUAL_TODO_SELECT, { count: 'exact' })
+          .eq('project_id', projectId)
+          .order('status', { ascending: false })
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false }),
+      });
 
-      if (!current()) return [];
+      if (cancelled || !current()) return [];
       if (error) throw error;
 
       const serverTodos = sortTodos((data || []).map(mapManualTodoRow));

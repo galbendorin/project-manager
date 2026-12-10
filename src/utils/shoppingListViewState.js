@@ -935,3 +935,78 @@ export const formatSyncTimeLabel = (value) => {
   if (Number.isNaN(parsed.getTime())) return '';
   return parsed.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 };
+
+export const SHOPPING_TODO_PAGE_SIZE = 1000;
+export const SHOPPING_TODO_MAX_PAGES = 50;
+
+export const mergeUniqueShoppingRows = (rows = []) => {
+  const unique = [];
+  const seenIds = new Set();
+
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object') continue;
+    const rawId = row.id ?? row._id;
+    const rowId = rawId === null || rawId === undefined ? '' : String(rawId);
+    if (rowId) {
+      if (seenIds.has(rowId)) continue;
+      seenIds.add(rowId);
+    }
+    unique.push(row);
+  }
+
+  return unique;
+};
+
+export const fetchPaginatedShoppingTodos = async ({
+  createQuery,
+  pageSize = SHOPPING_TODO_PAGE_SIZE,
+  maxPages = SHOPPING_TODO_MAX_PAGES,
+  isCurrent = () => true,
+} = {}) => {
+  const safePageSize = Number.isSafeInteger(pageSize) && pageSize > 0 ? pageSize : SHOPPING_TODO_PAGE_SIZE;
+  const safeMaxPages = Number.isSafeInteger(maxPages) && maxPages > 0 ? maxPages : SHOPPING_TODO_MAX_PAGES;
+  const collected = [];
+  let offset = 0;
+
+  for (let page = 0; page < safeMaxPages; page += 1) {
+    if (!isCurrent()) return { data: null, error: null, cancelled: true };
+
+    let query = createQuery();
+    const supportsRange = typeof query?.range === 'function';
+    if (supportsRange) {
+      query = query.range(offset, offset + safePageSize - 1);
+    }
+
+    const result = await query;
+    const { data, error, count } = result || {};
+    if (!isCurrent()) return { data: null, error: null, cancelled: true };
+    if (error) return { data: null, error, cancelled: false };
+
+    const rows = Array.isArray(data) ? data : [];
+    collected.push(...rows);
+    offset += rows.length;
+
+    if (!supportsRange || rows.length === 0) {
+      return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
+    }
+
+    const total = typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : null;
+    if (total !== null) {
+      if (offset >= total) {
+        return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
+      }
+      continue;
+    }
+
+    if (rows.length < safePageSize) {
+      return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
+    }
+  }
+
+  return {
+    data: null,
+    error: new Error('Shopping List has too many items to load cleanly right now.'),
+    cancelled: false,
+  };
+};
+

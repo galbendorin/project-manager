@@ -194,3 +194,147 @@ test('Shopping async hydration stays read-only and rejects a stale durable snaps
   pending.resolve({ ...initial(), cacheUpdatedAt: '2099-01-01' });
   assert.equal((await loading).todosByProject.a[0].title, 'Newest'); assert.equal(readOptions.hydrateLocal, false);
 });
+
+test('paginated loadTodos orders open and newest rows first and loads all pages past 1,000 rows', async () => {
+  const stored = copy(initial());
+  let cursor = 0;
+  const slots = [];
+  const orders = [];
+  const ranges = [];
+  const requests = [];
+  const allRows = [
+    { id: 'open-new', project_id: 'a', title: 'Brand new milk', status: 'Open', created_at: '2026-12-10T10:00:00Z' },
+    ...Array.from({ length: 1005 }, (_, i) => ({
+      id: `done-${i}`,
+      project_id: 'a',
+      title: `Bought ${i}`,
+      status: 'Done',
+      created_at: `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}Z`,
+    })),
+  ];
+  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const hooks = {
+    useState: (value) => { const i = cursor++; if (!(i in slots)) slots[i] = typeof value === 'function' ? value() : value;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useRef: (value) => { const i = cursor++; return slots[i] ||= { current: value }; },
+    useMemo: (fn, deps) => { const i = cursor++; if (!same(slots[i]?.deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value; },
+    useCallback: (fn, deps) => hooks['useMemo'](() => fn, deps),
+    useEffect: () => {},
+  };
+  const supabase = {
+    from(table) {
+      const request = { table, orders: [], range: null };
+      const builder = {
+        select(clause, options) { request.clause = clause; request.selectOptions = options; return builder; },
+        eq(key, value) { request[key] = value; return builder; },
+        order(column, options) { request.orders.push({ column, ascending: options?.ascending }); return builder; },
+        range(from, to) { request.range = [from, to]; return builder; },
+        then(resolve, reject) {
+          requests.push(request);
+          if (table !== 'manual_todos') return Promise.resolve({ data: [project('a'), project('b')], error: null }).then(resolve, reject);
+          orders.push(request.orders);
+          ranges.push(request.range);
+          const [from, to] = request.range;
+          const pageRows = allRows.slice(from, to + 1);
+          return Promise.resolve({ data: copy(pageRows), error: null, count: allRows.length }).then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+  };
+  let cache = stored;
+  const renderHook = vm.runInNewContext(`${source}\nuseShoppingListData`, {
+    ...hooks, ...view, supabase, isLikelyNetworkError,
+    createProjectWithLimits: () => { throw new Error('Unexpected project create'); },
+    getProjectCreationErrorMessage: error => error.message,
+  });
+  const render = () => {
+    cursor = 0;
+    return renderHook({
+      currentUserId: 'owner', isOnline: true, canCreateProject: false,
+      limits: { label: 'Test', maxProjects: 2 }, shoppingProjectName: 'Shopping List',
+      loadShoppingOfflineState: () => copy(cache),
+      loadShoppingOfflineStateAsync: async () => copy(cache),
+      persistOfflineState: next => { cache = copy(next); return copy(next); },
+      sortTodos: view.sortTodos, mapManualTodoRow, normalizeProjectRecord: value => value,
+      supportsProjectMembersRef: { current: false }, ensuringProjectRef: { current: false },
+      isMissingSchemaFieldError: () => false, isMissingTodoRelationError: () => false,
+      isProjectRelationMissingError: () => false, manualTodoSelect: '*', legacyManualTodoSelect: '*',
+    });
+  };
+
+  await render().loadTodos();
+  assert.equal(ranges.length, 2);
+  assert.deepEqual(ranges, [[0, 999], [1000, 1999]]);
+  assert.deepEqual(orders[0], [
+    { column: 'status', ascending: false },
+    { column: 'created_at', ascending: false },
+    { column: 'id', ascending: false },
+  ]);
+  assert.equal(requests[0].selectOptions?.count, 'exact');
+  assert.equal(render().todos.length, 1006);
+  assert.equal(render().todos[0].title, 'Brand new milk');
+  assert.equal(cache.todosByProject.a.length, 1006);
+});
+
+test('paginated loadTodos aborts before page 2 when the user switches lists mid-pagination', async () => {
+  let cache = copy(initial());
+  let cursor = 0;
+  const slots = [];
+  const page1Gate = deferred();
+  const page1Requests = [];
+  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const hooks = {
+    useState: (value) => { const i = cursor++; if (!(i in slots)) slots[i] = typeof value === 'function' ? value() : value;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useRef: (value) => { const i = cursor++; return slots[i] ||= { current: value }; },
+    useMemo: (fn, deps) => { const i = cursor++; if (!same(slots[i]?.deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value; },
+    useCallback: (fn, deps) => hooks['useMemo'](() => fn, deps),
+    useEffect: () => {},
+  };
+  const supabase = {
+    from(table) {
+      const req = { table };
+      const builder = {
+        select() { return builder; },
+        eq(k, v) { req[k] = v; return builder; },
+        order() { return builder; },
+        range(from, to) { req.range = [from, to]; return builder; },
+        then(resolve, reject) {
+          page1Requests.push(req);
+          return page1Gate.promise.then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+  };
+  const renderHook = vm.runInNewContext(`${source}\nuseShoppingListData`, {
+    ...hooks, ...view, supabase, isLikelyNetworkError,
+    createProjectWithLimits: () => { throw new Error('Unexpected project create'); },
+    getProjectCreationErrorMessage: error => error.message,
+  });
+  const render = () => {
+    cursor = 0;
+    return renderHook({
+      currentUserId: 'owner', isOnline: true, canCreateProject: false,
+      limits: { label: 'Test', maxProjects: 2 }, shoppingProjectName: 'Shopping List',
+      loadShoppingOfflineState: () => copy(cache),
+      loadShoppingOfflineStateAsync: async () => copy(cache),
+      persistOfflineState: next => { cache = copy(next); return copy(next); },
+      sortTodos: view.sortTodos, mapManualTodoRow, normalizeProjectRecord: value => value,
+      supportsProjectMembersRef: { current: false }, ensuringProjectRef: { current: false },
+      isMissingSchemaFieldError: () => false, isMissingTodoRelationError: () => false,
+      isProjectRelationMissingError: () => false, manualTodoSelect: '*', legacyManualTodoSelect: '*',
+    });
+  };
+
+  const loading = render().loadTodos();
+  await tick();
+  render().setSelectedProjectId('b');
+  page1Gate.resolve({ data: [serverRow('Page 1 only')], error: null, count: 1500 });
+  await loading;
+  assert.equal(page1Requests.length, 1);
+  assert.equal(render().selectedProjectId, 'b');
+  assert.equal(render().todos[0].title, 'B');
+});
+

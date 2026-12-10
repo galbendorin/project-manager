@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { createEmptyProjectSnapshot } from './projectData/defaults';
 import {
+  fetchPaginatedShoppingTodos,
   generateProjectId,
   buildMealPlanShoppingSyncPreview,
   isProjectRelationMissingError,
@@ -1765,10 +1766,15 @@ export function useMealPlannerData({ currentUserEmail, currentUserId }) {
     hiddenDraft = hiddenGroceryDraft,
   } = {}) => {
     const shoppingProject = await resolvePlannerProject();
-    const { data, error: todosError } = await supabase
-      .from('manual_todos')
-      .select(SHOPPING_MANUAL_TODO_SELECT)
-      .eq('project_id', shoppingProject.id);
+    const { data, error: todosError } = await fetchPaginatedShoppingTodos({
+      createQuery: () => supabase
+        .from('manual_todos')
+        .select(SHOPPING_MANUAL_TODO_SELECT, { count: 'exact' })
+        .eq('project_id', shoppingProject.id)
+        .order('status', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false }),
+    });
 
     if (todosError) throw todosError;
 

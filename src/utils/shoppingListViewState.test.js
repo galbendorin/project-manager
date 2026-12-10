@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  SHOPPING_TODO_MAX_PAGES,
+  SHOPPING_TODO_PAGE_SIZE,
   applyShoppingQueueToTodos,
   buildMealPlanShoppingSyncPreview,
   createEmptyShoppingOfflineState,
+  fetchPaginatedShoppingTodos,
   filterOpenShoppingTodos,
   findUncertainShoppingCreateMatch,
   formatShoppingAddSummary,
@@ -16,6 +19,7 @@ import {
   groupCompletedShoppingTodos,
   hasCachedShoppingTodos,
   mergeShoppingItemQuantity,
+  mergeUniqueShoppingRows,
   normalizeShoppingOfflineState,
   normalizeBoughtTodoTitle,
   planShoppingListAdds,
@@ -729,3 +733,109 @@ test('filterOpenShoppingTodos filters loaded item titles case-insensitively and 
   assert.deepEqual(filterOpenShoppingTodos(openItems, 'carton'), []);
   assert.deepEqual(filterOpenShoppingTodos(openItems, 'avocado'), []);
 });
+
+test('mergeUniqueShoppingRows deduplicates rows by id or _id while preserving first-seen order', () => {
+  assert.deepEqual(
+    mergeUniqueShoppingRows([
+      { id: '1', title: 'Milk' },
+      { id: '2', title: 'Eggs' },
+      { id: '1', title: 'Milk duplicate' },
+      { _id: '3', title: 'Bread' },
+      { _id: '3', title: 'Bread duplicate' },
+      { title: 'Keyless' },
+      null,
+    ]),
+    [
+      { id: '1', title: 'Milk' },
+      { id: '2', title: 'Eggs' },
+      { _id: '3', title: 'Bread' },
+      { title: 'Keyless' },
+    ],
+  );
+});
+
+test('fetchPaginatedShoppingTodos handles single page, exact count, smaller server caps, missing count, deduplication, cancellation, and maxPages', async () => {
+  assert.equal(SHOPPING_TODO_PAGE_SIZE, 1000);
+  assert.equal(SHOPPING_TODO_MAX_PAGES, 50);
+
+  // 1. Single page
+  const single = await fetchPaginatedShoppingTodos({
+    pageSize: 5,
+    createQuery: () => ({
+      range: () => Promise.resolve({ data: [{ id: '1' }, { id: '2' }], error: null, count: 2 }),
+    }),
+  });
+  assert.equal(single.cancelled, false);
+  assert.equal(single.error, null);
+  assert.deepEqual(single.data.map((r) => r.id), ['1', '2']);
+
+  // 2. Multi-page with count (including smaller server cap than requested pageSize)
+  const capDataset = [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }, { id: '5' }];
+  const capRanges = [];
+  const multiCap = await fetchPaginatedShoppingTodos({
+    pageSize: 10,
+    createQuery: () => ({
+      range(from, to) {
+        capRanges.push([from, to]);
+        return Promise.resolve({
+          data: capDataset.slice(from, from + 2),
+          error: null,
+          count: capDataset.length,
+        });
+      },
+    }),
+  });
+  assert.deepEqual(capRanges, [[0, 9], [2, 11], [4, 13]]);
+  assert.deepEqual(multiCap.data.map((r) => r.id), ['1', '2', '3', '4', '5']);
+
+  // 3. Multi-page without count (stops when rows.length < pageSize)
+  const pagesNoCount = [
+    [{ id: 'a' }, { id: 'b' }],
+    [{ id: 'b' }, { id: 'c' }],
+  ];
+  let noCountIndex = 0;
+  const noCount = await fetchPaginatedShoppingTodos({
+    pageSize: 2,
+    createQuery: () => ({
+      range: () => Promise.resolve({ data: pagesNoCount[noCountIndex++] || [], error: null, count: null }),
+    }),
+  });
+  assert.deepEqual(noCount.data.map((r) => r.id), ['a', 'b', 'c']);
+
+  // 4. Non-range mock compatibility
+  const nonRange = await fetchPaginatedShoppingTodos({
+    createQuery: () => Promise.resolve({ data: [{ id: 'x' }], error: null }),
+  });
+  assert.deepEqual(nonRange.data, [{ id: 'x' }]);
+
+  // 5. Cancellation mid-pagination via isCurrent()
+  let active = true;
+  let cancelCalls = 0;
+  const cancelled = await fetchPaginatedShoppingTodos({
+    pageSize: 2,
+    isCurrent: () => active,
+    createQuery: () => ({
+      range: () => {
+        cancelCalls += 1;
+        active = false;
+        return Promise.resolve({ data: [{ id: '1' }, { id: '2' }], error: null, count: 6 });
+      },
+    }),
+  });
+  assert.equal(cancelCalls, 1);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.data, null);
+
+  // 6. Fail-closed maxPages overflow
+  const overflow = await fetchPaginatedShoppingTodos({
+    pageSize: 2,
+    maxPages: 2,
+    createQuery: () => ({
+      range: () => Promise.resolve({ data: [{ id: crypto.randomUUID() }, { id: crypto.randomUUID() }], error: null, count: 100 }),
+    }),
+  });
+  assert.equal(overflow.cancelled, false);
+  assert.equal(overflow.data, null);
+  assert.match(overflow.error.message, /too many items/i);
+});
+
