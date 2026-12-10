@@ -939,6 +939,16 @@ export const formatSyncTimeLabel = (value) => {
 export const SHOPPING_TODO_PAGE_SIZE = 1000;
 export const SHOPPING_TODO_MAX_PAGES = 50;
 
+const quotePostgrestValue = (value) => (
+  `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+);
+
+export const buildShoppingTodoCursorFilter = ({ createdAt, id } = {}) => {
+  const quotedCreatedAt = quotePostgrestValue(createdAt);
+  const quotedId = quotePostgrestValue(id);
+  return `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${quotedId})`;
+};
+
 export const mergeUniqueShoppingRows = (rows = []) => {
   const unique = [];
   const seenIds = new Set();
@@ -966,15 +976,18 @@ export const fetchPaginatedShoppingTodos = async ({
   const safePageSize = Number.isSafeInteger(pageSize) && pageSize > 0 ? pageSize : SHOPPING_TODO_PAGE_SIZE;
   const safeMaxPages = Number.isSafeInteger(maxPages) && maxPages > 0 ? maxPages : SHOPPING_TODO_MAX_PAGES;
   const collected = [];
-  let offset = 0;
+  let cursor = null;
 
   for (let page = 0; page < safeMaxPages; page += 1) {
     if (!isCurrent()) return { data: null, error: null, cancelled: true };
 
     let query = createQuery();
-    const supportsRange = typeof query?.range === 'function';
-    if (supportsRange) {
-      query = query.range(offset, offset + safePageSize - 1);
+    const supportsKeyset = typeof query?.limit === 'function' && typeof query?.or === 'function';
+    if (supportsKeyset) {
+      if (cursor) {
+        query = query.or(buildShoppingTodoCursorFilter(cursor));
+      }
+      query = query.limit(safePageSize);
     }
 
     const result = await query;
@@ -984,23 +997,31 @@ export const fetchPaginatedShoppingTodos = async ({
 
     const rows = Array.isArray(data) ? data : [];
     collected.push(...rows);
-    offset += rows.length;
 
-    if (!supportsRange || rows.length === 0) {
+    if (!supportsKeyset || rows.length === 0) {
       return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
     }
 
     const total = typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : null;
     if (total !== null) {
-      if (offset >= total) {
+      if (rows.length >= total) {
         return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
       }
-      continue;
-    }
-
-    if (rows.length < safePageSize) {
+    } else if (rows.length < safePageSize) {
       return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
     }
+
+    const lastRow = rows[rows.length - 1];
+    const nextCreatedAt = lastRow?.created_at == null ? '' : String(lastRow.created_at);
+    const nextId = lastRow?.id == null ? '' : String(lastRow.id);
+    if (!nextCreatedAt || !nextId || (cursor && cursor.createdAt === nextCreatedAt && cursor.id === nextId)) {
+      return {
+        data: null,
+        error: new Error('Shopping List could not confirm pagination cursor.'),
+        cancelled: false,
+      };
+    }
+    cursor = { createdAt: nextCreatedAt, id: nextId };
   }
 
   return {

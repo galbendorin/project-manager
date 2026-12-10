@@ -1,5 +1,15 @@
 const ownerError = () => Object.assign(new Error('Your session changed. Sign in again to sync these groceries.'), { code: 'JOURNAL_OWNER_CHANGED' });
 
+const quotePostgrestValue = (value) => (
+  `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+);
+
+const buildCursorFilter = ({ createdAt, id }) => {
+  const quotedCreatedAt = quotePostgrestValue(createdAt);
+  const quotedId = quotePostgrestValue(id);
+  return `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${quotedId})`;
+};
+
 const parseContentRangeTotal = (header) => {
   const match = typeof header === 'string' ? header.trim().match(/\/(\d+)$/) : null;
   if (!match) return null;
@@ -42,15 +52,17 @@ export function createShoppingSessionTransport({ supabaseClient, userId, getCurr
     readProject: async projectId => {
       const collected = [];
       const seenIds = new Set();
-      let offset = 0;
+      let cursor = null;
       for (let page = 0; page < safeMaxPages; page += 1) {
         const query = new URLSearchParams({
           select: '*',
           project_id: `eq.${projectId}`,
-          order: 'status.desc,created_at.desc,id.desc',
+          order: 'created_at.desc,id.desc',
           limit: String(safePageSize),
-          offset: String(offset),
         });
+        if (cursor) {
+          query.set('or', `(${buildCursorFilter(cursor)})`);
+        }
         const { body: rows, response } = await requestWithResponse(`manual_todos?${query}`, {
           headers: { Prefer: 'count=exact' },
         });
@@ -65,14 +77,20 @@ export function createShoppingSessionTransport({ supabaseClient, userId, getCurr
           }
           collected.push(row);
         }
-        offset += rows.length;
         if (rows.length === 0) return collected;
         const total = parseContentRangeTotal(response?.headers?.get?.('content-range'));
         if (total !== null) {
-          if (offset >= total) return collected;
-          continue;
+          if (rows.length >= total) return collected;
+        } else if (rows.length < safePageSize) {
+          return collected;
         }
-        if (rows.length < safePageSize) return collected;
+        const lastRow = rows[rows.length - 1];
+        const nextCreatedAt = lastRow?.created_at == null ? '' : String(lastRow.created_at);
+        const nextId = lastRow?.id == null ? '' : String(lastRow.id);
+        if (!nextCreatedAt || !nextId || (cursor && cursor.createdAt === nextCreatedAt && cursor.id === nextId)) {
+          throw new Error('Unable to confirm this grocery list.');
+        }
+        cursor = { createdAt: nextCreatedAt, id: nextId };
       }
       throw new Error('Unable to confirm this grocery list.');
     },

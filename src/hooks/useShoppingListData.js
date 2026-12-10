@@ -434,7 +434,6 @@ export function useShoppingListData({
         .from('manual_todos')
         .select(clause, { count: 'exact' })
         .eq('project_id', selectedProject.id)
-        .order('status', { ascending: false })
         .order('created_at', { ascending: false })
         .order('id', { ascending: false }),
     });

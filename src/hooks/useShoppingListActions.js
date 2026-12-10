@@ -67,7 +67,15 @@ export function useShoppingListActions({
 
     const pageSize = 1000;
     const maxPages = 50;
-    const fetchPage = (clause, offset) => {
+    const quoteValue = (value) => (
+      `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    );
+    const buildCursorFilter = ({ createdAt, id }) => {
+      const quotedCreatedAt = quoteValue(createdAt);
+      const quotedId = quoteValue(id);
+      return `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${quotedId})`;
+    };
+    const fetchPage = (clause, cursor) => {
       let query = supabase
         .from('manual_todos')
         .select(clause, { count: 'exact' })
@@ -75,25 +83,28 @@ export function useShoppingListActions({
         .neq('status', 'Done')
         .order('created_at', { ascending: false })
         .order('id', { ascending: false });
-      const supportsRange = typeof query?.range === 'function';
-      if (supportsRange) {
-        query = query.range(offset, offset + pageSize - 1);
+      const supportsKeyset = typeof query?.limit === 'function' && typeof query?.or === 'function';
+      if (supportsKeyset) {
+        if (cursor) {
+          query = query.or(buildCursorFilter(cursor));
+        }
+        query = query.limit(pageSize);
       }
-      return Promise.resolve(query).then((result) => ({ ...result, supportsRange }));
+      return Promise.resolve(query).then((result) => ({ ...result, supportsKeyset }));
     };
 
     const collected = [];
     const seenIds = new Set();
-    let offset = 0;
+    let cursor = null;
 
     for (let page = 0; page < maxPages; page += 1) {
       let selectClause = getSelectClause();
-      let result = await fetchPage(selectClause, offset);
+      let result = await fetchPage(selectClause, cursor);
 
       if (result.error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(result.error, shoppingExtraFields)) {
         supportsShoppingFieldsRef.current = false;
         selectClause = legacyManualTodoSelect;
-        result = await fetchPage(selectClause, offset);
+        result = await fetchPage(selectClause, cursor);
       }
 
       if (result.error) {
@@ -108,9 +119,8 @@ export function useShoppingListActions({
         }
         collected.push(row);
       }
-      offset += rows.length;
 
-      if (!result.supportsRange || rows.length === 0) {
+      if (!result.supportsKeyset || rows.length === 0) {
         return collected.map(mapManualTodoRow);
       }
 
@@ -118,13 +128,18 @@ export function useShoppingListActions({
         ? result.count
         : null;
       if (total !== null) {
-        if (offset >= total) return collected.map(mapManualTodoRow);
-        continue;
-      }
-
-      if (rows.length < pageSize) {
+        if (rows.length >= total) return collected.map(mapManualTodoRow);
+      } else if (rows.length < pageSize) {
         return collected.map(mapManualTodoRow);
       }
+
+      const lastRow = rows[rows.length - 1];
+      const nextCreatedAt = lastRow?.created_at == null ? '' : String(lastRow.created_at);
+      const nextId = lastRow?.id == null ? '' : String(lastRow.id);
+      if (!nextCreatedAt || !nextId || (cursor && cursor.createdAt === nextCreatedAt && cursor.id === nextId)) {
+        throw new Error('Shopping List could not confirm open items right now.');
+      }
+      cursor = { createdAt: nextCreatedAt, id: nextId };
     }
 
     throw new Error('Shopping List has too many open items to confirm right now.');

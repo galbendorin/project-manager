@@ -195,21 +195,30 @@ test('Shopping async hydration stays read-only and rejects a stale durable snaps
   assert.equal((await loading).todosByProject.a[0].title, 'Newest'); assert.equal(readOptions.hydrateLocal, false);
 });
 
-test('paginated loadTodos orders open and newest rows first and loads all pages past 1,000 rows', async () => {
+const parseKeysetOrFilter = (raw) => {
+  if (!raw) return null;
+  const match = String(raw).match(/^created_at\.lt\."([^"]+)",and\(created_at\.eq\."([^"]+)",id\.lt\."([^"]+)"\)$/);
+  if (!match || match[1] !== match[2]) throw new Error(`Unexpected .or() cursor filter: ${raw}`);
+  return { createdAt: match[1], id: match[3] };
+};
+
+test('paginated loadTodos uses immutable keyset cursor over (created_at DESC, id DESC) past 1,000 rows and survives concurrent Done flips', async () => {
   const stored = copy(initial());
   let cursor = 0;
   const slots = [];
   const orders = [];
-  const ranges = [];
+  const limits = [];
+  const orFilters = [];
   const requests = [];
-  const allRows = [
-    { id: 'open-new', project_id: 'a', title: 'Brand new milk', status: 'Open', created_at: '2026-12-10T10:00:00Z' },
-    ...Array.from({ length: 1005 }, (_, i) => ({
-      id: `done-${i}`,
+  let allRows = [
+    { id: 'open-new', project_id: 'a', title: 'Brand new milk', status: 'Open', created_at: '2026-12-10T10:00:00.000000+00:00' },
+    { id: 'open-flip', project_id: 'a', title: 'Flips to Done', status: 'Open', created_at: '2026-12-10T09:59:00.000000+00:00' },
+    ...Array.from({ length: 1004 }, (_, i) => ({
+      id: `done-${String(1004 - i).padStart(4, '0')}`,
       project_id: 'a',
       title: `Bought ${i}`,
       status: 'Done',
-      created_at: `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}Z`,
+      created_at: `2026-01-01T00:${String(Math.floor((1004 - i) / 60)).padStart(2, '0')}:${String((1004 - i) % 60).padStart(2, '0')}.000000+00:00`,
     })),
   ];
   const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
@@ -221,22 +230,34 @@ test('paginated loadTodos orders open and newest rows first and loads all pages 
     useCallback: (fn, deps) => hooks['useMemo'](() => fn, deps),
     useEffect: () => {},
   };
+  let manualTodoQueries = 0;
   const supabase = {
     from(table) {
-      const request = { table, orders: [], range: null };
+      const request = { table, orders: [], limit: null, orFilter: null };
       const builder = {
         select(clause, options) { request.clause = clause; request.selectOptions = options; return builder; },
         eq(key, value) { request[key] = value; return builder; },
         order(column, options) { request.orders.push({ column, ascending: options?.ascending }); return builder; },
-        range(from, to) { request.range = [from, to]; return builder; },
+        or(filter) { request.orFilter = filter; return builder; },
+        limit(count) { request.limit = count; return builder; },
         then(resolve, reject) {
           requests.push(request);
           if (table !== 'manual_todos') return Promise.resolve({ data: [project('a'), project('b')], error: null }).then(resolve, reject);
+          manualTodoQueries += 1;
           orders.push(request.orders);
-          ranges.push(request.range);
-          const [from, to] = request.range;
-          const pageRows = allRows.slice(from, to + 1);
-          return Promise.resolve({ data: copy(pageRows), error: null, count: allRows.length }).then(resolve, reject);
+          limits.push(request.limit);
+          orFilters.push(request.orFilter);
+          const cursorFilter = parseKeysetOrFilter(request.orFilter);
+          const sorted = [...allRows].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+          const matching = cursorFilter
+            ? sorted.filter((item) => item.created_at < cursorFilter.createdAt || (item.created_at === cursorFilter.createdAt && item.id < cursorFilter.id))
+            : sorted;
+          const pageRows = matching.slice(0, request.limit);
+          if (manualTodoQueries === 1) {
+            // Household member marks a page-1 Open row Done between page 1 and page 2.
+            allRows = allRows.map((item) => (item.id === 'open-flip' ? { ...item, status: 'Done' } : item));
+          }
+          return Promise.resolve({ data: copy(pageRows), error: null, count: matching.length }).then(resolve, reject);
         },
       };
       return builder;
@@ -264,10 +285,10 @@ test('paginated loadTodos orders open and newest rows first and loads all pages 
   };
 
   await render().loadTodos();
-  assert.equal(ranges.length, 2);
-  assert.deepEqual(ranges, [[0, 999], [1000, 1999]]);
+  assert.deepEqual(limits, [1000, 1000]);
+  assert.equal(orFilters[0], null);
+  assert.ok(orFilters[1]?.startsWith('created_at.lt."'));
   assert.deepEqual(orders[0], [
-    { column: 'status', ascending: false },
     { column: 'created_at', ascending: false },
     { column: 'id', ascending: false },
   ]);
@@ -299,7 +320,8 @@ test('paginated loadTodos aborts before page 2 when the user switches lists mid-
         select() { return builder; },
         eq(k, v) { req[k] = v; return builder; },
         order() { return builder; },
-        range(from, to) { req.range = [from, to]; return builder; },
+        or(filter) { req.orFilter = filter; return builder; },
+        limit(count) { req.limit = count; return builder; },
         then(resolve, reject) {
           page1Requests.push(req);
           return page1Gate.promise.then(resolve, reject);
@@ -331,7 +353,11 @@ test('paginated loadTodos aborts before page 2 when the user switches lists mid-
   const loading = render().loadTodos();
   await tick();
   render().setSelectedProjectId('b');
-  page1Gate.resolve({ data: [serverRow('Page 1 only')], error: null, count: 1500 });
+  page1Gate.resolve({
+    data: [{ ...serverRow('Page 1 only'), created_at: '2026-12-10T10:00:00Z' }],
+    error: null,
+    count: 1500,
+  });
   await loading;
   assert.equal(page1Requests.length, 1);
   assert.equal(render().selectedProjectId, 'b');

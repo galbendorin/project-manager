@@ -6,6 +6,7 @@ import {
   SHOPPING_TODO_PAGE_SIZE,
   applyShoppingQueueToTodos,
   buildMealPlanShoppingSyncPreview,
+  buildShoppingTodoCursorFilter,
   createEmptyShoppingOfflineState,
   fetchPaginatedShoppingTodos,
   filterOpenShoppingTodos,
@@ -754,59 +755,116 @@ test('mergeUniqueShoppingRows deduplicates rows by id or _id while preserving fi
   );
 });
 
-test('fetchPaginatedShoppingTodos handles single page, exact count, smaller server caps, missing count, deduplication, cancellation, and maxPages', async () => {
+test('buildShoppingTodoCursorFilter quotes reserved PostgREST characters and preserves verbatim timestamps', () => {
+  assert.equal(
+    buildShoppingTodoCursorFilter({
+      createdAt: '2026-12-10T10:05:00.123456+00:00',
+      id: 'row-42',
+    }),
+    'created_at.lt."2026-12-10T10:05:00.123456+00:00",and(created_at.eq."2026-12-10T10:05:00.123456+00:00",id.lt."row-42")',
+  );
+  assert.equal(
+    buildShoppingTodoCursorFilter({
+      createdAt: '2026\\12"10',
+      id: 'id"1',
+    }),
+    'created_at.lt."2026\\\\12\\"10",and(created_at.eq."2026\\\\12\\"10",id.lt."id\\"1")',
+  );
+});
+
+const parseKeysetCursorFilter = (raw) => {
+  if (!raw) return null;
+  const match = String(raw).match(/^created_at\.lt\."([^"]+)",and\(created_at\.eq\."([^"]+)",id\.lt\."([^"]+)"\)$/);
+  if (!match || match[1] !== match[2]) throw new Error(`Unexpected cursor filter: ${raw}`);
+  return { createdAt: match[1], id: match[3] };
+};
+
+test('fetchPaginatedShoppingTodos handles keyset cursor pagination, concurrent mutations, non-keyset mocks, cancellation, and fail-closed errors', async () => {
   assert.equal(SHOPPING_TODO_PAGE_SIZE, 1000);
   assert.equal(SHOPPING_TODO_MAX_PAGES, 50);
+
+  const makeKeysetBuilder = (execute) => {
+    const state = { orFilter: null, limit: null };
+    const builder = {
+      or(filter) { state.orFilter = filter; return builder; },
+      limit(n) { state.limit = n; return builder; },
+      then(resolve, reject) { return Promise.resolve().then(() => execute(state)).then(resolve, reject); },
+    };
+    return builder;
+  };
 
   // 1. Single page
   const single = await fetchPaginatedShoppingTodos({
     pageSize: 5,
-    createQuery: () => ({
-      range: () => Promise.resolve({ data: [{ id: '1' }, { id: '2' }], error: null, count: 2 }),
-    }),
+    createQuery: () => makeKeysetBuilder(() => ({
+      data: [
+        { id: '1', created_at: '2026-12-10T10:02:00Z' },
+        { id: '2', created_at: '2026-12-10T10:01:00Z' },
+      ],
+      error: null,
+      count: 2,
+    })),
   });
   assert.equal(single.cancelled, false);
   assert.equal(single.error, null);
   assert.deepEqual(single.data.map((r) => r.id), ['1', '2']);
 
-  // 2. Multi-page with count (including smaller server cap than requested pageSize)
-  const capDataset = [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }, { id: '5' }];
-  const capRanges = [];
+  // 2. Multi-page with smaller server cap, equal-timestamp tie-break, per-page remaining count, and concurrent Done flip/delete on page 1
+  let dataset = [
+    { id: 'item-5', status: 'Open', created_at: '2026-12-10T10:05:00.000000+00:00' },
+    { id: 'item-4', status: 'Open', created_at: '2026-12-10T10:04:00.000000+00:00' },
+    { id: 'item-3', status: 'Open', created_at: '2026-12-10T10:03:00.000000+00:00' },
+    { id: 'item-2', status: 'Done', created_at: '2026-12-10T10:03:00.000000+00:00' },
+    { id: 'item-1', status: 'Done', created_at: '2026-12-10T10:01:00.000000+00:00' },
+  ];
+  const capFilters = [];
+  let capCalls = 0;
   const multiCap = await fetchPaginatedShoppingTodos({
     pageSize: 10,
-    createQuery: () => ({
-      range(from, to) {
-        capRanges.push([from, to]);
-        return Promise.resolve({
-          data: capDataset.slice(from, from + 2),
-          error: null,
-          count: capDataset.length,
-        });
-      },
+    createQuery: () => makeKeysetBuilder(({ orFilter, limit }) => {
+      capCalls += 1;
+      assert.equal(limit, 10);
+      capFilters.push(orFilter);
+      const cursor = parseKeysetCursorFilter(orFilter);
+      const sorted = [...dataset].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+      const matching = cursor
+        ? sorted.filter((row) => row.created_at < cursor.createdAt || (row.created_at === cursor.createdAt && row.id < cursor.id))
+        : sorted;
+      const pageRows = matching.slice(0, 2);
+      if (capCalls === 1) {
+        dataset = dataset
+          .map((row) => (row.id === 'item-5' ? { ...row, status: 'Done' } : row))
+          .filter((row) => row.id !== 'item-4');
+      }
+      return { data: pageRows, error: null, count: matching.length };
     }),
   });
-  assert.deepEqual(capRanges, [[0, 9], [2, 11], [4, 13]]);
-  assert.deepEqual(multiCap.data.map((r) => r.id), ['1', '2', '3', '4', '5']);
+  assert.equal(capFilters.length, 3);
+  assert.equal(capFilters[0], null);
+  assert.equal(capFilters[1], 'created_at.lt."2026-12-10T10:04:00.000000+00:00",and(created_at.eq."2026-12-10T10:04:00.000000+00:00",id.lt."item-4")');
+  assert.equal(capFilters[2], 'created_at.lt."2026-12-10T10:03:00.000000+00:00",and(created_at.eq."2026-12-10T10:03:00.000000+00:00",id.lt."item-2")');
+  assert.deepEqual(multiCap.data.map((r) => r.id), ['item-5', 'item-4', 'item-3', 'item-2', 'item-1']);
 
   // 3. Multi-page without count (stops when rows.length < pageSize)
   const pagesNoCount = [
-    [{ id: 'a' }, { id: 'b' }],
-    [{ id: 'b' }, { id: 'c' }],
+    [
+      { id: 'a', created_at: '2026-12-10T10:02:00Z' },
+      { id: 'b', created_at: '2026-12-10T10:01:00Z' },
+    ],
+    [{ id: 'b', created_at: '2026-12-10T10:01:00Z' }],
   ];
   let noCountIndex = 0;
   const noCount = await fetchPaginatedShoppingTodos({
     pageSize: 2,
-    createQuery: () => ({
-      range: () => Promise.resolve({ data: pagesNoCount[noCountIndex++] || [], error: null, count: null }),
-    }),
+    createQuery: () => makeKeysetBuilder(() => ({ data: pagesNoCount[noCountIndex++] || [], error: null, count: null })),
   });
-  assert.deepEqual(noCount.data.map((r) => r.id), ['a', 'b', 'c']);
+  assert.deepEqual(noCount.data.map((r) => r.id), ['a', 'b']);
 
-  // 4. Non-range mock compatibility
-  const nonRange = await fetchPaginatedShoppingTodos({
+  // 4. Minimal non-keyset mock compatibility
+  const nonKeyset = await fetchPaginatedShoppingTodos({
     createQuery: () => Promise.resolve({ data: [{ id: 'x' }], error: null }),
   });
-  assert.deepEqual(nonRange.data, [{ id: 'x' }]);
+  assert.deepEqual(nonKeyset.data, [{ id: 'x' }]);
 
   // 5. Cancellation mid-pagination via isCurrent()
   let active = true;
@@ -814,28 +872,68 @@ test('fetchPaginatedShoppingTodos handles single page, exact count, smaller serv
   const cancelled = await fetchPaginatedShoppingTodos({
     pageSize: 2,
     isCurrent: () => active,
-    createQuery: () => ({
-      range: () => {
-        cancelCalls += 1;
-        active = false;
-        return Promise.resolve({ data: [{ id: '1' }, { id: '2' }], error: null, count: 6 });
-      },
+    createQuery: () => makeKeysetBuilder(() => {
+      cancelCalls += 1;
+      active = false;
+      return {
+        data: [
+          { id: '1', created_at: '2026-12-10T10:02:00Z' },
+          { id: '2', created_at: '2026-12-10T10:01:00Z' },
+        ],
+        error: null,
+        count: 6,
+      };
     }),
   });
   assert.equal(cancelCalls, 1);
   assert.equal(cancelled.cancelled, true);
   assert.equal(cancelled.data, null);
 
-  // 6. Fail-closed maxPages overflow
+  // 6. Fail-closed on missing or stalled cursor when more pages remain
+  const missingCursor = await fetchPaginatedShoppingTodos({
+    pageSize: 2,
+    createQuery: () => makeKeysetBuilder(() => ({
+      data: [{ id: '1' }, { id: '2' }],
+      error: null,
+      count: 6,
+    })),
+  });
+  assert.equal(missingCursor.data, null);
+  assert.match(missingCursor.error.message, /cursor/i);
+
+  const stalledCursor = await fetchPaginatedShoppingTodos({
+    pageSize: 2,
+    createQuery: () => makeKeysetBuilder(() => ({
+      data: [
+        { id: '1', created_at: '2026-12-10T10:02:00Z' },
+        { id: '2', created_at: '2026-12-10T10:01:00Z' },
+      ],
+      error: null,
+      count: 6,
+    })),
+  });
+  assert.equal(stalledCursor.data, null);
+  assert.match(stalledCursor.error.message, /cursor/i);
+
+  // 7. Fail-closed maxPages overflow
+  let seq = 10;
   const overflow = await fetchPaginatedShoppingTodos({
     pageSize: 2,
     maxPages: 2,
-    createQuery: () => ({
-      range: () => Promise.resolve({ data: [{ id: crypto.randomUUID() }, { id: crypto.randomUUID() }], error: null, count: 100 }),
+    createQuery: () => makeKeysetBuilder(() => {
+      const n1 = seq--;
+      const n2 = seq--;
+      return {
+        data: [
+          { id: crypto.randomUUID(), created_at: `2026-12-10T10:${String(n1).padStart(2, '0')}:00Z` },
+          { id: crypto.randomUUID(), created_at: `2026-12-10T10:${String(n2).padStart(2, '0')}:00Z` },
+        ],
+        error: null,
+        count: 100,
+      };
     }),
   });
   assert.equal(overflow.cancelled, false);
   assert.equal(overflow.data, null);
   assert.match(overflow.error.message, /too many items/i);
 });
-

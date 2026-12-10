@@ -1771,7 +1771,6 @@ export function useMealPlannerData({ currentUserEmail, currentUserId }) {
         .from('manual_todos')
         .select(SHOPPING_MANUAL_TODO_SELECT, { count: 'exact' })
         .eq('project_id', shoppingProject.id)
-        .order('status', { ascending: false })
         .order('created_at', { ascending: false })
         .order('id', { ascending: false }),
     });
