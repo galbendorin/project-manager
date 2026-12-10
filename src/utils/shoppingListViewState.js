@@ -935,3 +935,99 @@ export const formatSyncTimeLabel = (value) => {
   if (Number.isNaN(parsed.getTime())) return '';
   return parsed.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 };
+
+export const SHOPPING_TODO_PAGE_SIZE = 1000;
+export const SHOPPING_TODO_MAX_PAGES = 50;
+
+const quotePostgrestValue = (value) => (
+  `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+);
+
+export const buildShoppingTodoCursorFilter = ({ createdAt, id } = {}) => {
+  const quotedCreatedAt = quotePostgrestValue(createdAt);
+  const quotedId = quotePostgrestValue(id);
+  return `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${quotedId})`;
+};
+
+export const mergeUniqueShoppingRows = (rows = []) => {
+  const unique = [];
+  const seenIds = new Set();
+
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object') continue;
+    const rawId = row.id ?? row._id;
+    const rowId = rawId === null || rawId === undefined ? '' : String(rawId);
+    if (rowId) {
+      if (seenIds.has(rowId)) continue;
+      seenIds.add(rowId);
+    }
+    unique.push(row);
+  }
+
+  return unique;
+};
+
+export const fetchPaginatedShoppingTodos = async ({
+  createQuery,
+  pageSize = SHOPPING_TODO_PAGE_SIZE,
+  maxPages = SHOPPING_TODO_MAX_PAGES,
+  isCurrent = () => true,
+} = {}) => {
+  const safePageSize = Number.isSafeInteger(pageSize) && pageSize > 0 ? pageSize : SHOPPING_TODO_PAGE_SIZE;
+  const safeMaxPages = Number.isSafeInteger(maxPages) && maxPages > 0 ? maxPages : SHOPPING_TODO_MAX_PAGES;
+  const collected = [];
+  let cursor = null;
+
+  for (let page = 0; page < safeMaxPages; page += 1) {
+    if (!isCurrent()) return { data: null, error: null, cancelled: true };
+
+    let query = createQuery();
+    const supportsKeyset = typeof query?.limit === 'function' && typeof query?.or === 'function';
+    if (supportsKeyset) {
+      if (cursor) {
+        query = query.or(buildShoppingTodoCursorFilter(cursor));
+      }
+      query = query.limit(safePageSize);
+    }
+
+    const result = await query;
+    const { data, error, count } = result || {};
+    if (!isCurrent()) return { data: null, error: null, cancelled: true };
+    if (error) return { data: null, error, cancelled: false };
+
+    const rows = Array.isArray(data) ? data : [];
+    collected.push(...rows);
+
+    if (!supportsKeyset || rows.length === 0) {
+      return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
+    }
+
+    const total = typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : null;
+    if (total !== null) {
+      if (rows.length >= total) {
+        return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
+      }
+    } else if (rows.length < safePageSize) {
+      return { data: mergeUniqueShoppingRows(collected), error: null, cancelled: false };
+    }
+
+    const lastRow = rows[rows.length - 1];
+    const nextCreatedAt = lastRow?.created_at == null ? '' : String(lastRow.created_at);
+    const nextId = lastRow?.id == null ? '' : String(lastRow.id);
+    if (!nextCreatedAt || !nextId || (cursor && cursor.createdAt === nextCreatedAt && cursor.id === nextId)) {
+      return {
+        data: null,
+        error: new Error('Shopping List could not confirm pagination cursor.'),
+        cancelled: false,
+      };
+    }
+    cursor = { createdAt: nextCreatedAt, id: nextId };
+  }
+
+  return {
+    data: null,
+    error: new Error('Shopping List has too many items to load cleanly right now.'),
+    cancelled: false,
+  };
+};
+

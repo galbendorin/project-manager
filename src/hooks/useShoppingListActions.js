@@ -65,30 +65,84 @@ export function useShoppingListActions({
   const loadLatestOpenTodos = useCallback(async (projectId) => {
     if (!projectId) return [];
 
-    let selectClause = getSelectClause();
-    let result = await supabase
-      .from('manual_todos')
-      .select(selectClause)
-      .eq('project_id', projectId)
-      .neq('status', 'Done')
-      .order('created_at', { ascending: true });
-
-    if (result.error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(result.error, shoppingExtraFields)) {
-      supportsShoppingFieldsRef.current = false;
-      selectClause = legacyManualTodoSelect;
-      result = await supabase
+    const pageSize = 1000;
+    const maxPages = 50;
+    const quoteValue = (value) => (
+      `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    );
+    const buildCursorFilter = ({ createdAt, id }) => {
+      const quotedCreatedAt = quoteValue(createdAt);
+      const quotedId = quoteValue(id);
+      return `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${quotedId})`;
+    };
+    const fetchPage = (clause, cursor) => {
+      let query = supabase
         .from('manual_todos')
-        .select(selectClause)
+        .select(clause, { count: 'exact' })
         .eq('project_id', projectId)
         .neq('status', 'Done')
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+      const supportsKeyset = typeof query?.limit === 'function' && typeof query?.or === 'function';
+      if (supportsKeyset) {
+        if (cursor) {
+          query = query.or(buildCursorFilter(cursor));
+        }
+        query = query.limit(pageSize);
+      }
+      return Promise.resolve(query).then((result) => ({ ...result, supportsKeyset }));
+    };
+
+    const collected = [];
+    const seenIds = new Set();
+    let cursor = null;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      let selectClause = getSelectClause();
+      let result = await fetchPage(selectClause, cursor);
+
+      if (result.error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(result.error, shoppingExtraFields)) {
+        supportsShoppingFieldsRef.current = false;
+        selectClause = legacyManualTodoSelect;
+        result = await fetchPage(selectClause, cursor);
+      }
+
+      if (result.error) {
+        throw result.error;
+      }
+
+      const rows = Array.isArray(result.data) ? result.data : [];
+      for (const row of rows) {
+        if (row?.id) {
+          if (seenIds.has(row.id)) continue;
+          seenIds.add(row.id);
+        }
+        collected.push(row);
+      }
+
+      if (!result.supportsKeyset || rows.length === 0) {
+        return collected.map(mapManualTodoRow);
+      }
+
+      const total = typeof result.count === 'number' && Number.isFinite(result.count) && result.count >= 0
+        ? result.count
+        : null;
+      if (total !== null) {
+        if (rows.length >= total) return collected.map(mapManualTodoRow);
+      } else if (rows.length < pageSize) {
+        return collected.map(mapManualTodoRow);
+      }
+
+      const lastRow = rows[rows.length - 1];
+      const nextCreatedAt = lastRow?.created_at == null ? '' : String(lastRow.created_at);
+      const nextId = lastRow?.id == null ? '' : String(lastRow.id);
+      if (!nextCreatedAt || !nextId || (cursor && cursor.createdAt === nextCreatedAt && cursor.id === nextId)) {
+        throw new Error('Shopping List could not confirm open items right now.');
+      }
+      cursor = { createdAt: nextCreatedAt, id: nextId };
     }
 
-    if (result.error) {
-      throw result.error;
-    }
-
-    return (result.data || []).map(mapManualTodoRow);
+    throw new Error('Shopping List has too many open items to confirm right now.');
   }, [getSelectClause, isMissingSchemaFieldError, legacyManualTodoSelect, mapManualTodoRow, shoppingExtraFields]);
 
   const clearPendingCompletion = useCallback(() => {

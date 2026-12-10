@@ -194,3 +194,173 @@ test('Shopping async hydration stays read-only and rejects a stale durable snaps
   pending.resolve({ ...initial(), cacheUpdatedAt: '2099-01-01' });
   assert.equal((await loading).todosByProject.a[0].title, 'Newest'); assert.equal(readOptions.hydrateLocal, false);
 });
+
+const parseKeysetOrFilter = (raw) => {
+  if (!raw) return null;
+  const match = String(raw).match(/^created_at\.lt\."([^"]+)",and\(created_at\.eq\."([^"]+)",id\.lt\."([^"]+)"\)$/);
+  if (!match || match[1] !== match[2]) throw new Error(`Unexpected .or() cursor filter: ${raw}`);
+  return { createdAt: match[1], id: match[3] };
+};
+
+test('paginated loadTodos uses immutable keyset cursor over (created_at DESC, id DESC) past 1,000 rows and survives concurrent Done flips', async () => {
+  const stored = copy(initial());
+  let cursor = 0;
+  const slots = [];
+  const orders = [];
+  const limits = [];
+  const orFilters = [];
+  const requests = [];
+  let allRows = [
+    { id: 'open-new', project_id: 'a', title: 'Brand new milk', status: 'Open', created_at: '2026-12-10T10:00:00.000000+00:00' },
+    { id: 'open-flip', project_id: 'a', title: 'Flips to Done', status: 'Open', created_at: '2026-12-10T09:59:00.000000+00:00' },
+    ...Array.from({ length: 1004 }, (_, i) => ({
+      id: `done-${String(1004 - i).padStart(4, '0')}`,
+      project_id: 'a',
+      title: `Bought ${i}`,
+      status: 'Done',
+      created_at: `2026-01-01T00:${String(Math.floor((1004 - i) / 60)).padStart(2, '0')}:${String((1004 - i) % 60).padStart(2, '0')}.000000+00:00`,
+    })),
+  ];
+  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const hooks = {
+    useState: (value) => { const i = cursor++; if (!(i in slots)) slots[i] = typeof value === 'function' ? value() : value;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useRef: (value) => { const i = cursor++; return slots[i] ||= { current: value }; },
+    useMemo: (fn, deps) => { const i = cursor++; if (!same(slots[i]?.deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value; },
+    useCallback: (fn, deps) => hooks['useMemo'](() => fn, deps),
+    useEffect: () => {},
+  };
+  let manualTodoQueries = 0;
+  const supabase = {
+    from(table) {
+      const request = { table, orders: [], limit: null, orFilter: null };
+      const builder = {
+        select(clause, options) { request.clause = clause; request.selectOptions = options; return builder; },
+        eq(key, value) { request[key] = value; return builder; },
+        order(column, options) { request.orders.push({ column, ascending: options?.ascending }); return builder; },
+        or(filter) { request.orFilter = filter; return builder; },
+        limit(count) { request.limit = count; return builder; },
+        then(resolve, reject) {
+          requests.push(request);
+          if (table !== 'manual_todos') return Promise.resolve({ data: [project('a'), project('b')], error: null }).then(resolve, reject);
+          manualTodoQueries += 1;
+          orders.push(request.orders);
+          limits.push(request.limit);
+          orFilters.push(request.orFilter);
+          const cursorFilter = parseKeysetOrFilter(request.orFilter);
+          const sorted = [...allRows].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+          const matching = cursorFilter
+            ? sorted.filter((item) => item.created_at < cursorFilter.createdAt || (item.created_at === cursorFilter.createdAt && item.id < cursorFilter.id))
+            : sorted;
+          const pageRows = matching.slice(0, request.limit);
+          if (manualTodoQueries === 1) {
+            // Household member marks a page-1 Open row Done between page 1 and page 2.
+            allRows = allRows.map((item) => (item.id === 'open-flip' ? { ...item, status: 'Done' } : item));
+          }
+          return Promise.resolve({ data: copy(pageRows), error: null, count: matching.length }).then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+  };
+  let cache = stored;
+  const renderHook = vm.runInNewContext(`${source}\nuseShoppingListData`, {
+    ...hooks, ...view, supabase, isLikelyNetworkError,
+    createProjectWithLimits: () => { throw new Error('Unexpected project create'); },
+    getProjectCreationErrorMessage: error => error.message,
+  });
+  const render = () => {
+    cursor = 0;
+    return renderHook({
+      currentUserId: 'owner', isOnline: true, canCreateProject: false,
+      limits: { label: 'Test', maxProjects: 2 }, shoppingProjectName: 'Shopping List',
+      loadShoppingOfflineState: () => copy(cache),
+      loadShoppingOfflineStateAsync: async () => copy(cache),
+      persistOfflineState: next => { cache = copy(next); return copy(next); },
+      sortTodos: view.sortTodos, mapManualTodoRow, normalizeProjectRecord: value => value,
+      supportsProjectMembersRef: { current: false }, ensuringProjectRef: { current: false },
+      isMissingSchemaFieldError: () => false, isMissingTodoRelationError: () => false,
+      isProjectRelationMissingError: () => false, manualTodoSelect: '*', legacyManualTodoSelect: '*',
+    });
+  };
+
+  await render().loadTodos();
+  assert.deepEqual(limits, [1000, 1000]);
+  assert.equal(orFilters[0], null);
+  assert.ok(orFilters[1]?.startsWith('created_at.lt."'));
+  assert.deepEqual(orders[0], [
+    { column: 'created_at', ascending: false },
+    { column: 'id', ascending: false },
+  ]);
+  assert.equal(requests[0].selectOptions?.count, 'exact');
+  assert.equal(render().todos.length, 1006);
+  assert.equal(render().todos[0].title, 'Brand new milk');
+  assert.equal(cache.todosByProject.a.length, 1006);
+});
+
+test('paginated loadTodos aborts before page 2 when the user switches lists mid-pagination', async () => {
+  let cache = copy(initial());
+  let cursor = 0;
+  const slots = [];
+  const page1Gate = deferred();
+  const page1Requests = [];
+  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const hooks = {
+    useState: (value) => { const i = cursor++; if (!(i in slots)) slots[i] = typeof value === 'function' ? value() : value;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useRef: (value) => { const i = cursor++; return slots[i] ||= { current: value }; },
+    useMemo: (fn, deps) => { const i = cursor++; if (!same(slots[i]?.deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value; },
+    useCallback: (fn, deps) => hooks['useMemo'](() => fn, deps),
+    useEffect: () => {},
+  };
+  const supabase = {
+    from(table) {
+      const req = { table };
+      const builder = {
+        select() { return builder; },
+        eq(k, v) { req[k] = v; return builder; },
+        order() { return builder; },
+        or(filter) { req.orFilter = filter; return builder; },
+        limit(count) { req.limit = count; return builder; },
+        then(resolve, reject) {
+          page1Requests.push(req);
+          return page1Gate.promise.then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+  };
+  const renderHook = vm.runInNewContext(`${source}\nuseShoppingListData`, {
+    ...hooks, ...view, supabase, isLikelyNetworkError,
+    createProjectWithLimits: () => { throw new Error('Unexpected project create'); },
+    getProjectCreationErrorMessage: error => error.message,
+  });
+  const render = () => {
+    cursor = 0;
+    return renderHook({
+      currentUserId: 'owner', isOnline: true, canCreateProject: false,
+      limits: { label: 'Test', maxProjects: 2 }, shoppingProjectName: 'Shopping List',
+      loadShoppingOfflineState: () => copy(cache),
+      loadShoppingOfflineStateAsync: async () => copy(cache),
+      persistOfflineState: next => { cache = copy(next); return copy(next); },
+      sortTodos: view.sortTodos, mapManualTodoRow, normalizeProjectRecord: value => value,
+      supportsProjectMembersRef: { current: false }, ensuringProjectRef: { current: false },
+      isMissingSchemaFieldError: () => false, isMissingTodoRelationError: () => false,
+      isProjectRelationMissingError: () => false, manualTodoSelect: '*', legacyManualTodoSelect: '*',
+    });
+  };
+
+  const loading = render().loadTodos();
+  await tick();
+  render().setSelectedProjectId('b');
+  page1Gate.resolve({
+    data: [{ ...serverRow('Page 1 only'), created_at: '2026-12-10T10:00:00Z' }],
+    error: null,
+    count: 1500,
+  });
+  await loading;
+  assert.equal(page1Requests.length, 1);
+  assert.equal(render().selectedProjectId, 'b');
+  assert.equal(render().todos[0].title, 'B');
+});
+

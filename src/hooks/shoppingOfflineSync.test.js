@@ -24,7 +24,7 @@ const operation = {
 };
 const laterOperation = { kind: 'update', targetId: 'item-later', patch: { status: 'Done' } };
 
-function setup({ replies, queue = [operation] }) {
+function setup({ replies, queue = [operation], getHandler = null } = {}) {
   const serverTodos = [{ id: targetId, project_id: projectId, title: 'Milk', status: 'Open' }];
   let cache = {
     queue: structuredClone(queue),
@@ -55,6 +55,9 @@ function setup({ replies, queue = [operation] }) {
           });
         }
         assert.equal(request.method, 'GET');
+        if (getHandler) {
+          return getHandler(request);
+        }
         return new Response(JSON.stringify(serverTodos), { headers: { 'content-type': 'application/json' } });
       },
     },
@@ -175,4 +178,56 @@ test('retry after an empty acknowledgement sends the retained edit and clears th
   const updates = runtime.requests.filter((request) => request.method === 'PATCH');
   assert.equal(updates.length, 2);
   assert.equal(updates[1].body.title, 'Oat milk');
+});
+
+test('refreshProjectTodos paginates past page 1 using immutable keyset cursor when Content-Range indicates additional rows', async () => {
+  const allServerRows = [
+    { id: 'open-new', project_id: projectId, title: 'Fresh berries', status: 'Open', created_at: '2026-01-03T12:00:00.000000+00:00' },
+    { id: targetId, project_id: projectId, title: 'Milk', status: 'Open', created_at: '2026-01-02T12:00:00.000000+00:00' },
+    { id: 'done-old', project_id: projectId, title: 'Old done', status: 'Done', created_at: '2026-01-01T12:00:00.000000+00:00' },
+  ];
+  const getCalls = [];
+  const runtime = setup({
+    replies: [{ status: 403, body: { message: 'Permission denied', code: '42501' } }],
+    getHandler: (request) => {
+      const rawOr = request.url.searchParams.get('or');
+      const offset = request.url.searchParams.get('offset');
+      const limit = Number(request.url.searchParams.get('limit') || 1000);
+      getCalls.push({
+        rawOr,
+        offset,
+        limit,
+        order: request.url.searchParams.get('order'),
+        prefer: request.headers.get('Prefer'),
+      });
+      const match = rawOr?.match(/^\(?created_at\.lt\."([^"]+)",and\(created_at\.eq\."([^"]+)",id\.lt\."([^"]+)"\)\)?$/);
+      const remaining = match
+        ? allServerRows.filter((row) => (
+          row.created_at < match[1] || (row.created_at === match[1] && row.id < match[3])
+        ))
+        : allServerRows;
+      const slice = remaining.slice(0, 2);
+      const end = Math.max(0, slice.length - 1);
+      return new Response(JSON.stringify(slice), {
+        status: 206,
+        headers: {
+          'content-type': 'application/json',
+          'content-range': `0-${end}/${remaining.length}`,
+        },
+      });
+    },
+  });
+
+  await runtime.render().retryShoppingSync();
+  assert.equal(getCalls.length, 2);
+  assert.equal(getCalls[0].rawOr, null);
+  assert.equal(
+    getCalls[1].rawOr,
+    `(created_at.lt."2026-01-02T12:00:00.000000+00:00",and(created_at.eq."2026-01-02T12:00:00.000000+00:00",id.lt."${targetId}"))`,
+  );
+  assert.ok(getCalls.every((call) => call.offset === null && call.limit === 1000 && call.order === 'created_at.desc,id.desc'));
+  assert.match(getCalls[0].prefer || '', /count=exact/);
+  const visibleTitles = runtime.getCache().todosByProject[projectId].map((todo) => todo.title);
+  assert.ok(visibleTitles.includes('Fresh berries'));
+  assert.equal(visibleTitles.length, 3);
 });

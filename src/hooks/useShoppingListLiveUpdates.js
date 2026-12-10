@@ -308,9 +308,7 @@ export function useShoppingListLiveUpdates({
             const becameDone = previousRow?.status !== 'Done' && nextRow?.status === 'Done';
 
             setTodos((previousItems) => {
-              const nextTodos = sortTodos(previousItems.map((item) => (
-                item._id === incomingTodo._id ? incomingTodo : item
-              )));
+              const nextTodos = mergeTodosById(previousItems, [incomingTodo]);
               return persistProjectTodos(selectedProject.id, nextTodos);
             });
 
