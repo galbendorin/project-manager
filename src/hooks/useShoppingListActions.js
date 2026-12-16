@@ -572,15 +572,31 @@ export function useShoppingListActions({
     const nextStatus = todo.status === 'Done' ? 'Open' : 'Done';
     const actionLabel = nextStatus === 'Done' ? 'complete' : 'reopen';
     if (todo._shoppingOperationId) {
-      const result = await durableCreates.edit(todo, { status: nextStatus });
-      if (result.cancelled) return { ok: false, cancelled: true };
-      if (result.ok) {
-        clearItemFailure(todo._id);
-        return { ok: true, status: nextStatus, todo: { ...todo, status: nextStatus } };
+      if (savingTodoActionsRef.current[todo._id] === actionLabel) {
+        return { ok: true, duplicate: true, status: nextStatus, todo };
       }
-      const message = result.message || 'Unable to update this grocery right now.';
-      setItemFailure(todo._id, message);
-      return { ok: false, message };
+      const capturedScope = actionScopeRef.current;
+      clearItemFailure(todo._id);
+      setItemSaving(todo._id, actionLabel);
+      try {
+        const result = await durableCreates.edit(todo, { status: nextStatus });
+        if (result.cancelled) return { ok: false, cancelled: true };
+        if (result.ok) {
+          if (actionScopeRef.current === capturedScope) {
+            clearItemFailure(todo._id);
+          }
+          return { ok: true, status: nextStatus, todo: { ...todo, status: nextStatus } };
+        }
+        const message = result.message || 'Unable to update this grocery right now.';
+        if (actionScopeRef.current === capturedScope) {
+          setItemFailure(todo._id, message);
+        }
+        return { ok: false, message };
+      } finally {
+        if (actionScopeRef.current === capturedScope) {
+          clearItemSaving(todo._id);
+        }
+      }
     }
     if (durableCreates?.enabled && isOfflineTempId(todo._id)) {
       const message = 'This older addition must finish syncing before it can be changed.';

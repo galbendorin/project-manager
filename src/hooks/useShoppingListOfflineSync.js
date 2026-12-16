@@ -44,6 +44,7 @@ export function useShoppingListOfflineSync({
   setFailedTodoMessage,
   retryTodoAction,
   formatSyncTimeLabel,
+  onTargetIdRemapped,
 }) {
   const [syncingQueue, setSyncingQueue] = useState(false);
   const syncingQueueRef = useRef(false);
@@ -122,6 +123,9 @@ export function useShoppingListOfflineSync({
           lastSyncedAt: remainingQueue.length === 0 ? new Date().toISOString() : latest.lastSyncedAt,
         };
       });
+      if (savedTodo && submitted?.targetId && savedTodo._id && submitted.targetId !== savedTodo._id && current()) {
+        onTargetIdRemapped?.(submitted.targetId, savedTodo._id);
+      }
     };
 
     let client;
@@ -306,6 +310,7 @@ export function useShoppingListOfflineSync({
     sortTodos,
     setFailedTodoId,
     setFailedTodoMessage,
+    onTargetIdRemapped,
   ]);
 
   useEffect(() => {

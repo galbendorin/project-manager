@@ -26,7 +26,7 @@ const hookSource = (await readFile(new URL('./useShoppingListActions.js', import
   .replace(/^import[\s\S]*?from ['"][^'"]+['"];\n/gm, '')
   .replace('export function ', 'function ');
 
-function createStatefulHookRuntime({ initialTodos = [], online = true, onUpdate } = {}) {
+function createStatefulHookRuntime({ initialTodos = [], online = true, onUpdate, durableCreates = { enabled: false } } = {}) {
   let todos = structuredClone(initialTodos);
   let offlineOnline = online;
   let todoError = '';
@@ -149,7 +149,7 @@ function createStatefulHookRuntime({ initialTodos = [], online = true, onUpdate 
       }),
       manualTodoSelect: 'id,project_id,title,status,created_at,updated_at,completed_at',
       shoppingExtraFields: [],
-      durableCreates: { enabled: false },
+      durableCreates,
       beginTodoMutation: () => () => {},
     });
   };
@@ -421,3 +421,76 @@ test('rapid offline check-offs preserve all updated todos and queued patches wit
     ],
   );
 });
+
+test('durable pending item toggle tracks saving state, suppresses duplicate in-flight taps, and surfaces failure cleanly', async () => {
+  const editCalls = [];
+  let gate = defer();
+  let nextResult = { ok: true, queued: true };
+
+  const pendingTodo = {
+    _id: 'local-pending-oats',
+    projectId: 'project-1',
+    title: 'Oats',
+    status: 'Open',
+    _shoppingOperationId: 'op-oats',
+    _shoppingRevision: '0',
+    quantityValue: 1,
+    quantityUnit: 'bag',
+    sourceType: '',
+    sourceBatchId: null,
+    meta: {},
+  };
+
+  const harness = createStatefulHookRuntime({
+    initialTodos: [],
+    durableCreates: {
+      enabled: true,
+      edit: async (todo, patch) => {
+        editCalls.push({ id: todo._id, patch });
+        await gate.promise;
+        return nextResult;
+      },
+    },
+    onUpdate: async () => {
+      throw new Error('Durable edit must not hit ordinary manual_todos update');
+    },
+  });
+
+  // 1. Start completing a durable pending grocery
+  let settled = false;
+  const firstPromise = harness.render().toggleTodoStatus(pendingTodo).then((res) => {
+    settled = true;
+    return res;
+  });
+  await tick();
+
+  assert.equal(settled, false, 'Durable completion must stay pending until durableCreates.edit resolves');
+  assert.equal(editCalls.length, 1);
+  assert.deepEqual({ ...harness.render().savingTodoActionsById }, { 'local-pending-oats': 'complete' });
+
+  // 2. Duplicate same-direction click while in-flight is suppressed cleanly
+  const dupResult = await harness.render().toggleTodoStatus(pendingTodo);
+  assert.equal(dupResult.duplicate, true);
+  assert.equal(dupResult.ok, true);
+  assert.equal(editCalls.length, 1);
+
+  gate.resolve();
+  const firstResult = await firstPromise;
+  assert.equal(firstResult.ok, true);
+  assert.equal(firstResult.status, 'Done');
+  assert.deepEqual({ ...harness.render().savingTodoActionsById }, {});
+
+  // 3. Durable failure sets failedTodosById and clears saving state
+  gate = defer();
+  nextResult = { ok: false, message: 'Conflict during durable save' };
+  const failPromise = harness.render().toggleTodoStatus(pendingTodo);
+  await tick();
+  assert.deepEqual({ ...harness.render().savingTodoActionsById }, { 'local-pending-oats': 'complete' });
+  gate.resolve();
+  const failResult = await failPromise;
+  assert.equal(failResult.ok, false);
+  assert.equal(failResult.message, 'Conflict during durable save');
+  assert.deepEqual({ ...harness.render().savingTodoActionsById }, {});
+  assert.deepEqual({ ...harness.render().failedTodosById }, { 'local-pending-oats': 'Conflict during durable save' });
+});
+

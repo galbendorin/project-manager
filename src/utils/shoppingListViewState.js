@@ -1108,7 +1108,7 @@ export const formatShoppingUndoSummary = (items = []) => {
   };
 };
 
-export const findUndoTargetTodo = (todos = [], entry = null) => {
+export const findUndoTargetTodo = (todos = [], entry = null, { resolvedRowIdsByOperationId = null } = {}) => {
   if (!entry || !Array.isArray(todos) || todos.length === 0) return null;
   const doneTodos = todos.filter((todo) => todo && todo.status === 'Done');
   if (doneTodos.length === 0) return null;
@@ -1123,18 +1123,14 @@ export const findUndoTargetTodo = (todos = [], entry = null) => {
   if (operationId) {
     const operationMatch = doneTodos.find((todo) => todo._shoppingOperationId === operationId);
     if (operationMatch) return operationMatch;
-  }
 
-  const titleKey = normalizeShoppingTodoTitle(entry.title);
-  if (titleKey) {
-    const titleMatches = doneTodos
-      .filter((todo) => normalizeShoppingTodoTitle(todo.title) === titleKey)
-      .sort((left, right) => {
-        const leftTime = getTodoActivityTime(left);
-        const rightTime = getTodoActivityTime(right);
-        return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0);
-      });
-    if (titleMatches.length > 0) return titleMatches[0];
+    const resolvedRowId = resolvedRowIdsByOperationId instanceof Map
+      ? String(resolvedRowIdsByOperationId.get(operationId) || '').trim()
+      : String(resolvedRowIdsByOperationId?.[operationId] || '').trim();
+    if (resolvedRowId) {
+      const resolvedMatch = doneTodos.find((todo) => todo._id === resolvedRowId);
+      if (resolvedMatch) return resolvedMatch;
+    }
   }
 
   return null;

@@ -528,6 +528,21 @@ export default function ShoppingListView({ currentUserId }) {
     handleCancelEditingTodo();
   }, [handleCancelEditingTodo, selectedProjectId]);
 
+  const resolvedRowIdsRef = useRef(durableCreates.resolvedRowIdsByOperationId);
+  resolvedRowIdsRef.current = durableCreates.resolvedRowIdsByOperationId;
+
+  const remapUndoItemId = useCallback((oldId, newId) => {
+    const prevId = String(oldId || '').trim();
+    const nextId = String(newId || '').trim();
+    if (!prevId || !nextId || prevId === nextId) return;
+    if (!undoItemsRef.current.some((entry) => entry?.id === prevId)) return;
+    const updated = undoItemsRef.current.map((entry) => (
+      entry?.id === prevId ? { ...entry, id: nextId } : entry
+    ));
+    undoItemsRef.current = updated;
+    setUndoItems(updated);
+  }, []);
+
   const handleToggleTodo = useCallback((todo) => {
     if (!todo?._id) return;
     const currentScope = addScopeRef.current;
@@ -538,31 +553,45 @@ export default function ShoppingListView({ currentUserId }) {
       return;
     }
 
-    const nextUndoItems = pushShoppingUndoItem(undoItemsRef.current, {
-      id: todo._id,
-      operationId: todo._shoppingOperationId || '',
-      title: todo.title,
-      completedAt: new Date().toISOString(),
-    });
-    undoItemsRef.current = nextUndoItems;
-    setUndoItems(nextUndoItems);
-    scheduleUndoAutoDismiss();
+    const isDurablePending = Boolean(todo._shoppingOperationId);
+    if (!isDurablePending) {
+      const nextUndoItems = pushShoppingUndoItem(undoItemsRef.current, {
+        id: todo._id,
+        operationId: '',
+        title: todo.title,
+        completedAt: new Date().toISOString(),
+      });
+      undoItemsRef.current = nextUndoItems;
+      setUndoItems(nextUndoItems);
+      scheduleUndoAutoDismiss();
+    }
 
     void Promise.resolve(toggleTodoStatus(todo)).then((result) => {
       if (addScopeRef.current !== currentScope) return;
+      if (isDurablePending) {
+        if (!result?.ok || result.duplicate) return;
+        const operationId = todo._shoppingOperationId || '';
+        const promotedId = operationId ? resolvedRowIdsRef.current?.get?.(operationId) : '';
+        const nextUndoItems = pushShoppingUndoItem(undoItemsRef.current, {
+          id: promotedId || result.todo?._id || todo._id,
+          operationId,
+          title: todo.title,
+          completedAt: new Date().toISOString(),
+        });
+        undoItemsRef.current = nextUndoItems;
+        setUndoItems(nextUndoItems);
+        scheduleUndoAutoDismiss();
+        return;
+      }
       if (result && !result.ok && !result.stale) {
         removeFromUndoItems(todo);
         return;
       }
       if (result?.ok && result.todo?._id && result.todo._id !== todo._id) {
-        const updated = undoItemsRef.current.map((entry) => (
-          entry.id === todo._id ? { ...entry, id: result.todo._id } : entry
-        ));
-        undoItemsRef.current = updated;
-        setUndoItems(updated);
+        remapUndoItemId(todo._id, result.todo._id);
       }
     });
-  }, [removeFromUndoItems, scheduleUndoAutoDismiss, toggleTodoStatus]);
+  }, [remapUndoItemId, removeFromUndoItems, scheduleUndoAutoDismiss, toggleTodoStatus]);
 
   const handleUndoRecentBought = useCallback(() => {
     const currentList = undoItemsRef.current;
@@ -578,7 +607,9 @@ export default function ShoppingListView({ currentUserId }) {
       clearUndoTimer();
     }
 
-    const liveTodo = findUndoTargetTodo(todosRef.current, latest);
+    const liveTodo = findUndoTargetTodo(todosRef.current, latest, {
+      resolvedRowIdsByOperationId: resolvedRowIdsRef.current,
+    });
     if (!liveTodo) return;
 
     void toggleTodoStatus(liveTodo);
@@ -621,6 +652,7 @@ export default function ShoppingListView({ currentUserId }) {
     setFailedTodoMessage,
     retryTodoAction: handleRetryTodo,
     formatSyncTimeLabel,
+    onTargetIdRemapped: remapUndoItemId,
   });
   const syncingQueue = legacySyncingQueue || durableCreates.busy;
   const queuedTodoIds = useMemo(() => new Set([...legacyQueuedTodoIds, ...durableCreates.records.map(record => record.localId)]),

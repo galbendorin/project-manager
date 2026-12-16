@@ -1008,27 +1008,55 @@ test('formatShoppingUndoSummary returns empty, single-item, and multi-item LIFO 
   );
 });
 
-test('findUndoTargetTodo resolves by _id, operationId, or normalized title among Done todos only', () => {
+test('findUndoTargetTodo resolves strictly by _id, operationId, or resolvedRowIdsByOperationId and never matches unrelated titles', () => {
   const todos = [
     { _id: 'todo-open', title: 'Milk', status: 'Open', updatedAt: '2026-12-16T12:00:00.000Z' },
+    { _id: 'todo-reopened', title: 'Eggs', status: 'Open', updatedAt: '2026-12-16T12:05:00.000Z' },
     { _id: 'todo-old-done', title: 'Eggs', status: 'Done', completedAt: '2026-12-16T10:00:00.000Z' },
-    { _id: 'todo-promoted-done', title: 'Eggs', status: 'Done', completedAt: '2026-12-16T11:30:00.000Z' },
+    { _id: 'todo-promoted-done', title: 'Oat Milk', status: 'Done', completedAt: '2026-12-16T11:30:00.000Z' },
     { _id: 'local-pending', _shoppingOperationId: 'op-bread', title: 'Bread', status: 'Done' },
   ];
 
   // Exact _id match for Done item
   assert.equal(findUndoTargetTodo(todos, { id: 'todo-old-done', title: 'Eggs' })?._id, 'todo-old-done');
 
-  // Matches operationId even if id promoted or differs
+  // Matches operationId while still pending projection
   assert.equal(
     findUndoTargetTodo(todos, { id: 'other-id', operationId: 'op-bread', title: 'Bread' })?._id,
     'local-pending',
   );
 
-  // Falls back to most recently completed matching title when promoted to server ID
+  // Resolves promoted server row via confirmed resolvedRowIdsByOperationId (Map and plain object)
+  const resolvedMap = new Map([['op-oat', 'todo-promoted-done']]);
   assert.equal(
-    findUndoTargetTodo(todos, { id: 'local-id-gone', title: '  eggs ' })?._id,
+    findUndoTargetTodo(
+      todos,
+      { id: 'local-id-gone', operationId: 'op-oat', title: 'Oat Milk' },
+      { resolvedRowIdsByOperationId: resolvedMap },
+    )?._id,
     'todo-promoted-done',
+  );
+  assert.equal(
+    findUndoTargetTodo(
+      todos,
+      { id: 'local-id-gone', operationId: 'op-oat', title: 'Oat Milk' },
+      { resolvedRowIdsByOperationId: { 'op-oat': 'todo-promoted-done' } },
+    )?._id,
+    'todo-promoted-done',
+  );
+
+  // Never matches an unrelated historical Done item with the same title if the item was already reopened via shared update
+  assert.equal(
+    findUndoTargetTodo(todos, { id: 'todo-reopened', title: 'Eggs' }),
+    null,
+  );
+  assert.equal(
+    findUndoTargetTodo(
+      todos,
+      { id: 'local-pending-eggs', operationId: 'op-eggs-reopened', title: 'Eggs' },
+      { resolvedRowIdsByOperationId: new Map([['op-eggs-reopened', 'todo-reopened']]) },
+    ),
+    null,
   );
 
   // Never matches an already Open item
