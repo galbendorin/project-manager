@@ -140,22 +140,26 @@ function writeProjectBackupBundle(projects, { outDir, userId, exportedAt = new D
   return { outDir, manifest };
 }
 
-async function main() {
+async function main(
+  argv = process.argv.slice(2),
+  { createClientImpl = createClient, env = process.env } = {}
+) {
   const root = process.cwd();
-  readDotEnv(path.join(root, '.env'));
-
-  const args = parseBackupArgs(process.argv.slice(2));
-  const url = process.env.VITE_SUPABASE_URL;
-  const anon = process.env.VITE_SUPABASE_ANON_KEY;
-  const email = process.env.BACKUP_USER_EMAIL;
-  const password = process.env.BACKUP_USER_PASSWORD;
-
-  if (!url || !anon || !email || !password) {
-    console.error('Missing env vars. Required: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, BACKUP_USER_EMAIL, BACKUP_USER_PASSWORD');
-    process.exit(1);
+  if (env === process.env) {
+    readDotEnv(path.join(root, '.env'));
   }
 
-  const supabase = createClient(url, anon, {
+  const args = parseBackupArgs(argv);
+  const url = env.VITE_SUPABASE_URL;
+  const anon = env.VITE_SUPABASE_ANON_KEY;
+  const email = env.BACKUP_USER_EMAIL;
+  const password = env.BACKUP_USER_PASSWORD;
+
+  if (!url || !anon || !email || !password) {
+    throw new Error('Missing env vars. Required: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, BACKUP_USER_EMAIL, BACKUP_USER_PASSWORD');
+  }
+
+  const supabase = createClientImpl(url, anon, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 
@@ -165,48 +169,51 @@ async function main() {
   });
 
   if (authError || !authData?.user) {
-    console.error(`Login failed: ${authError ? authError.message : 'Unknown auth error'}`);
-    process.exit(1);
+    throw new Error(`Login failed: ${authError ? authError.message : 'Unknown auth error'}`);
   }
 
-  const userId = authData.user.id;
+  try {
+    const userId = authData.user.id;
 
-  let { data: projects, error } = await supabase
-    .from('projects')
-    .select('id, name, user_id, organization_id, tasks, registers, baseline, tracker, status_report, version, created_at, updated_at')
-    .eq('user_id', userId)
-    .order('updated_at', { ascending: false });
-
-  if (['42703', 'PGRST204'].includes(error?.code) && error.message?.includes('organization_id')) {
-    ({ data: projects, error } = await supabase
+    let { data: projects, error } = await supabase
       .from('projects')
-      .select('id, name, user_id, tasks, registers, baseline, tracker, status_report, version, created_at, updated_at')
+      .select('id, name, user_id, organization_id, tasks, registers, baseline, tracker, status_report, version, created_at, updated_at')
       .eq('user_id', userId)
-      .order('updated_at', { ascending: false }));
-  }
+      .order('updated_at', { ascending: false });
 
-  if (error) {
-    console.error(`Fetch failed: ${error.message}`);
-    process.exit(1);
-  }
-
-  const backupsRoot = path.join(root, 'backups');
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const outDir = args.outDir
-    ? (path.isAbsolute(args.outDir) ? args.outDir : path.join(root, args.outDir))
-    : path.join(backupsRoot, ts);
-
-  writeProjectBackupBundle(projects, { outDir, userId });
-
-  if (!args.outDir && args.keep) {
-    const pruned = pruneBackupDirectories(backupsRoot, args.keep);
-    if (pruned.removed.length > 0) {
-      console.log(`Pruned ${pruned.removed.length} older backup folder(s).`);
+    if (['42703', 'PGRST204'].includes(error?.code) && error.message?.includes('organization_id')) {
+      ({ data: projects, error } = await supabase
+        .from('projects')
+        .select('id, name, user_id, tasks, registers, baseline, tracker, status_report, version, created_at, updated_at')
+        .eq('user_id', userId)
+        .order('updated_at', { ascending: false }));
     }
-  }
 
-  console.log(`Backup complete: ${projects.length} project(s)`);
-  console.log(`Folder: ${outDir}`);
+    if (error) {
+      throw new Error(`Fetch failed: ${error.message}`);
+    }
+
+    const backupsRoot = path.join(root, 'backups');
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const outDir = args.outDir
+      ? (path.isAbsolute(args.outDir) ? args.outDir : path.join(root, args.outDir))
+      : path.join(backupsRoot, ts);
+
+    const bundle = writeProjectBackupBundle(projects, { outDir, userId });
+
+    if (!args.outDir && args.keep) {
+      const pruned = pruneBackupDirectories(backupsRoot, args.keep);
+      if (pruned.removed.length > 0) {
+        console.log(`Pruned ${pruned.removed.length} older backup folder(s).`);
+      }
+    }
+
+    console.log(`Backup complete: ${projects.length} project(s)`);
+    console.log(`Folder: ${outDir}`);
+    return bundle;
+  } finally {
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+  }
 }
 
 if (require.main === module) {

@@ -21,6 +21,7 @@ import {
   isMissingRelationError,
   fetchAllTableRows,
   writeWorkspaceBackupBundle,
+  main as runWorkspaceBackupMain,
 } from '../../scripts/backup_workspace_tables.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -30,6 +31,7 @@ const {
   parseBackupArgs,
   pruneBackupDirectories,
   writeProjectBackupBundle,
+  main: runProjectBackupMain,
 } = require('../../scripts/backup_projects.cjs');
 
 test('backup_projects CLI argument parsing supports --out-dir and validates --keep', () => {
@@ -628,3 +630,181 @@ test('encrypted project and workspace backup bundle passes tar+openssl round-tri
     await rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('backup_workspace_tables signs out only with local scope on both success and failure', async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'pmw-ws-signout-'));
+  const env = {
+    VITE_SUPABASE_URL: 'https://synthetic-backup.supabase.test',
+    VITE_SUPABASE_ANON_KEY: 'synthetic-anon-key',
+    BACKUP_USER_EMAIL: 'backup-fixture@example.invalid',
+    BACKUP_USER_PASSWORD: 'synthetic-backup-password',
+  };
+
+  try {
+    const successDir = path.join(workDir, 'success');
+    const successSignOutCalls = [];
+    let clientOptions = null;
+
+    const summary = await runWorkspaceBackupMain(['--out-dir', successDir], {
+      env,
+      createClientImpl: (_url, _key, options) => {
+        clientOptions = options;
+        return {
+          auth: {
+            signInWithPassword: async () => ({ data: { user: { id: 'owner-1' } }, error: null }),
+            signOut: async (signOutOptions) => {
+              successSignOutCalls.push(signOutOptions);
+              return { error: null };
+            },
+          },
+          from: (table) => ({
+            select: () => ({
+              range: async () => ({
+                data: table === 'manual_todos' ? [{ id: 'todo-1', title: 'Milk' }] : [],
+                count: table === 'manual_todos' ? 1 : 0,
+                error: null,
+              }),
+            }),
+          }),
+        };
+      },
+    });
+
+    assert.deepEqual(clientOptions, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    assert.deepEqual(successSignOutCalls, [{ scope: 'local' }]);
+    const manifest = JSON.parse(await readFile(summary.manifestPath, 'utf8'));
+    assert.equal(manifest.totalRowCount, 1);
+
+    const failureDir = path.join(workDir, 'failure');
+    const failureSignOutCalls = [];
+
+    await assert.rejects(
+      () => runWorkspaceBackupMain(['--out-dir', failureDir], {
+        env,
+        createClientImpl: () => ({
+          auth: {
+            signInWithPassword: async () => ({ data: { user: { id: 'owner-1' } }, error: null }),
+            signOut: async (signOutOptions) => {
+              failureSignOutCalls.push(signOutOptions);
+              return { error: null };
+            },
+          },
+          from: () => ({
+            select: () => ({
+              range: async () => ({
+                data: null,
+                count: null,
+                error: { code: '500', message: 'Synthetic query error' },
+              }),
+            }),
+          }),
+        }),
+      }),
+      /Failed exporting table/
+    );
+
+    assert.deepEqual(failureSignOutCalls, [{ scope: 'local' }]);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('backup_projects signs out only with local scope on both success and fetch failure', async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'pmw-proj-signout-'));
+  const env = {
+    VITE_SUPABASE_URL: 'https://synthetic-backup.supabase.test',
+    VITE_SUPABASE_ANON_KEY: 'synthetic-anon-key',
+    BACKUP_USER_EMAIL: 'backup-fixture@example.invalid',
+    BACKUP_USER_PASSWORD: 'synthetic-backup-password',
+  };
+
+  try {
+    const successDir = path.join(workDir, 'success');
+    const successSignOutCalls = [];
+
+    const bundle = await runProjectBackupMain(['--out-dir', successDir], {
+      env,
+      createClientImpl: () => ({
+        auth: {
+          signInWithPassword: async () => ({ data: { user: { id: 'owner-1' } }, error: null }),
+          signOut: async (signOutOptions) => {
+            successSignOutCalls.push(signOutOptions);
+            return { error: null };
+          },
+        },
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              order: async () => ({
+                data: [
+                  {
+                    id: 'proj-1',
+                    name: 'Fixture Project',
+                    user_id: 'owner-1',
+                    tasks: [],
+                    registers: {},
+                    updated_at: '2026-12-16T00:00:00.000Z',
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+    });
+
+    assert.deepEqual(successSignOutCalls, [{ scope: 'local' }]);
+    assert.equal(bundle.manifest.projectCount, 1);
+
+    const failureDir = path.join(workDir, 'failure');
+    const failureSignOutCalls = [];
+
+    await assert.rejects(
+      () => runProjectBackupMain(['--out-dir', failureDir], {
+        env,
+        createClientImpl: () => ({
+          auth: {
+            signInWithPassword: async () => ({ data: { user: { id: 'owner-1' } }, error: null }),
+            signOut: async (signOutOptions) => {
+              failureSignOutCalls.push(signOutOptions);
+              return { error: null };
+            },
+          },
+          from: () => ({
+            select: () => ({
+              eq: () => ({
+                order: async () => ({
+                  data: null,
+                  error: { code: '500', message: 'Synthetic project fetch failure' },
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+      /Fetch failed/
+    );
+
+    assert.deepEqual(failureSignOutCalls, [{ scope: 'local' }]);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('backup scripts never call global Supabase signOut()', async () => {
+  const scriptPaths = [
+    path.resolve('scripts/backup_workspace_tables.mjs'),
+    path.resolve('scripts/backup_projects.cjs'),
+  ];
+
+  for (const scriptPath of scriptPaths) {
+    const content = await readFile(scriptPath, 'utf8');
+    assert.match(content, /signOut\(\s*\{\s*scope:\s*['"]local['"]\s*\}\s*\)/, `${scriptPath} must call signOut({ scope: 'local' })`);
+    assert.doesNotMatch(content, /signOut\(\s*\)/, `${scriptPath} must not call bare signOut() (defaults to global)`);
+    assert.doesNotMatch(content, /scope:\s*['"](?:global|others)['"]/, `${scriptPath} must not use global or others signOut scope`);
+  }
+});
+

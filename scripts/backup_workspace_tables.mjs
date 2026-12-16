@@ -302,15 +302,14 @@ export function writeWorkspaceBackupBundle({
   };
 }
 
-function resolveEnvConfig(envFile) {
-  const defaultEnvPath = envFile
-    ? path.resolve(envFile)
-    : path.resolve(process.cwd(), '.env.local');
-  const fileEnv = readDotEnv(defaultEnvPath);
+function resolveEnvConfig(envFile, env = process.env) {
+  const fileEnv = envFile
+    ? readDotEnv(path.resolve(envFile))
+    : (env === process.env ? readDotEnv(path.resolve(process.cwd(), '.env.local')) : {});
   const getVar = (name, fallbackName) =>
-    process.env[name] ||
+    env[name] ||
     fileEnv[name] ||
-    (fallbackName ? process.env[fallbackName] || fileEnv[fallbackName] : '') ||
+    (fallbackName ? env[fallbackName] || fileEnv[fallbackName] : '') ||
     '';
 
   return {
@@ -324,9 +323,12 @@ function resolveEnvConfig(envFile) {
 /**
  * CLI entrypoint for authenticated workspace table backups.
  */
-export async function main(argv = process.argv.slice(2)) {
+export async function main(
+  argv = process.argv.slice(2),
+  { createClientImpl = createClient, env = process.env } = {}
+) {
   const { outDir, pageSize, envFile } = parseWorkspaceBackupArgs(argv);
-  const { supabaseUrl, supabaseAnonKey, backupEmail, backupPassword } = resolveEnvConfig(envFile);
+  const { supabaseUrl, supabaseAnonKey, backupEmail, backupPassword } = resolveEnvConfig(envFile, env);
 
   if (!supabaseUrl || !supabaseAnonKey) {
     throw new Error('Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY');
@@ -335,7 +337,7 @@ export async function main(argv = process.argv.slice(2)) {
     throw new Error('Missing BACKUP_USER_EMAIL or BACKUP_USER_PASSWORD');
   }
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  const supabase = createClientImpl(supabaseUrl, supabaseAnonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -368,7 +370,7 @@ export async function main(argv = process.argv.slice(2)) {
     );
     return summary;
   } finally {
-    await supabase.auth.signOut().catch(() => {});
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
   }
 }
 
