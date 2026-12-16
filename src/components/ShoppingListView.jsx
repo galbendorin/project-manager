@@ -24,6 +24,7 @@ import { normalizeProjectRecord } from '../utils/projectSharing';
 import {
   createOfflineShoppingTodo,
   describeShoppingProject,
+  findUndoTargetTodo,
   formatSyncTimeLabel,
   formatShoppingAddSummary,
   generateProjectId,
@@ -36,6 +37,8 @@ import {
   loadShoppingOfflineState,
   loadShoppingOfflineStateAsync,
   mergeTodosById,
+  pushShoppingUndoItem,
+  removeShoppingUndoItem,
   resolveSharedActorLabel,
   saveShoppingOfflineState,
   sortTodos,
@@ -45,6 +48,7 @@ import MobileSyncCenter from './MobileSyncCenter';
 import ShoppingListItemsPanel from './ShoppingListItemsPanel';
 import ShoppingListMobileControls from './ShoppingListMobileControls';
 import ShoppingListPageHeader from './ShoppingListPageHeader';
+import ShoppingListUndoBar from './ShoppingListUndoBar';
 import ProjectShareModal from './ProjectShareModal';
 import ShoppingListQuickAdd from './ShoppingListQuickAdd';
 import ShoppingTransactionalEntry from './ShoppingTransactionalEntry';
@@ -54,7 +58,7 @@ import { createShoppingAddEntry } from '../utils/shoppingAddEntry';
 
 const SHOPPING_PROJECT_NAME = 'Shopping List';
 const SHOPPING_UI_PREFS_KEY = 'pmworkspace:shopping-ui:v1';
-const MOBILE_COMPLETE_DELAY_MS = 1000;
+const SHOPPING_UNDO_TIMEOUT_MS = 5000;
 // Enable only after staging the contribution SQL and integrated account checks.
 const DURABLE_CREATES_ENABLED = (import.meta.env.VITE_SHOPPING_DURABLE_CREATES ?? 'true') === 'true';
 const ShoppingEntry = DURABLE_CREATES_ENABLED ? ShoppingTransactionalEntry : ShoppingListQuickAdd;
@@ -325,22 +329,17 @@ export default function ShoppingListView({ currentUserId }) {
 
   const {
     addItems: addRawItems,
-    clearPendingCompletion,
-    completionIntervalRef,
-    completionTimeoutRef,
+    clearItemFailure,
     deleteTodo,
     failedTodoId,
     failedTodoMessage,
-    pendingCompleteId,
-    pendingCompleteSeconds,
-    retryTodoAction,
+    failedTodosById,
     savingItems,
     savingTodoAction,
+    savingTodoActionsById,
     savingTodoId,
     setFailedTodoId,
     setFailedTodoMessage,
-    setPendingCompleteId,
-    setPendingCompleteSeconds,
     toggleTodoStatus,
     updateTodoTitle,
   } = useShoppingListActions({
@@ -440,13 +439,57 @@ export default function ShoppingListView({ currentUserId }) {
     setVoiceMessage(formatShoppingAddSummary(summary));
   }, [addItems, setVoiceMessage]);
 
+  const [undoItems, setUndoItems] = useState([]);
+  const undoItemsRef = useRef([]);
+  undoItemsRef.current = undoItems;
+  const undoTimerRef = useRef(null);
+  const todosRef = useRef(todos);
+  todosRef.current = todos;
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current && typeof window !== 'undefined') {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
+
+  const clearUndoItems = useCallback(() => {
+    clearUndoTimer();
+    undoItemsRef.current = [];
+    setUndoItems([]);
+  }, [clearUndoTimer]);
+
+  const scheduleUndoAutoDismiss = useCallback(() => {
+    clearUndoTimer();
+    if (typeof window === 'undefined') return;
+    undoTimerRef.current = window.setTimeout(() => {
+      undoTimerRef.current = null;
+      undoItemsRef.current = [];
+      setUndoItems([]);
+    }, SHOPPING_UNDO_TIMEOUT_MS);
+  }, [clearUndoTimer]);
+
+  useEffect(() => {
+    clearUndoItems();
+    return () => clearUndoTimer();
+  }, [addScope, clearUndoItems, clearUndoTimer]);
+
+  const removeFromUndoItems = useCallback((target) => {
+    const next = removeShoppingUndoItem(undoItemsRef.current, target);
+    if (next === undoItemsRef.current) return;
+    undoItemsRef.current = next;
+    setUndoItems(next);
+    if (next.length === 0) {
+      clearUndoTimer();
+    }
+  }, [clearUndoTimer]);
+
   const handleStartEditingTodo = useCallback((todo) => {
-    clearPendingCompletion();
     setEditingTodoId(todo._id);
     setEditingTodoSnapshot(todo);
     setEditingTitle(todo.title || '');
     setEditingError('');
-  }, [clearPendingCompletion]);
+  }, []);
 
   const handleCancelEditingTodo = useCallback(() => {
     setEditingTodoId('');
@@ -486,52 +529,73 @@ export default function ShoppingListView({ currentUserId }) {
   }, [handleCancelEditingTodo, selectedProjectId]);
 
   const handleToggleTodo = useCallback((todo) => {
-    if (todo.status === 'Done' || !isMobile) {
-      clearPendingCompletion();
+    if (!todo?._id) return;
+    const currentScope = addScopeRef.current;
+
+    if (todo.status === 'Done') {
+      removeFromUndoItems(todo);
       void toggleTodoStatus(todo);
       return;
     }
 
-    if (pendingCompleteId === todo._id) {
-      clearPendingCompletion();
-      setVoiceMessage(`Kept ${todo.title} on the list.`);
-      return;
+    const nextUndoItems = pushShoppingUndoItem(undoItemsRef.current, {
+      id: todo._id,
+      operationId: todo._shoppingOperationId || '',
+      title: todo.title,
+      completedAt: new Date().toISOString(),
+    });
+    undoItemsRef.current = nextUndoItems;
+    setUndoItems(nextUndoItems);
+    scheduleUndoAutoDismiss();
+
+    void Promise.resolve(toggleTodoStatus(todo)).then((result) => {
+      if (addScopeRef.current !== currentScope) return;
+      if (result && !result.ok && !result.stale) {
+        removeFromUndoItems(todo);
+        return;
+      }
+      if (result?.ok && result.todo?._id && result.todo._id !== todo._id) {
+        const updated = undoItemsRef.current.map((entry) => (
+          entry.id === todo._id ? { ...entry, id: result.todo._id } : entry
+        ));
+        undoItemsRef.current = updated;
+        setUndoItems(updated);
+      }
+    });
+  }, [removeFromUndoItems, scheduleUndoAutoDismiss, toggleTodoStatus]);
+
+  const handleUndoRecentBought = useCallback(() => {
+    const currentList = undoItemsRef.current;
+    if (currentList.length === 0) return;
+
+    const latest = currentList[currentList.length - 1];
+    const remaining = currentList.slice(0, -1);
+    undoItemsRef.current = remaining;
+    setUndoItems(remaining);
+    if (remaining.length > 0) {
+      scheduleUndoAutoDismiss();
+    } else {
+      clearUndoTimer();
     }
 
-    clearPendingCompletion();
-    setPendingCompleteId(todo._id);
-    setPendingCompleteSeconds(1);
-    setVoiceMessage(`Moving ${todo.title} to bought. Tap again to keep it on the list.`);
+    const liveTodo = findUndoTargetTodo(todosRef.current, latest);
+    if (!liveTodo) return;
 
-    completionIntervalRef.current = window.setInterval(() => {
-      setPendingCompleteSeconds((value) => (value > 1 ? value - 1 : 1));
-    }, 1000);
+    void toggleTodoStatus(liveTodo);
+    setVoiceMessage(`Moved ${liveTodo.title} back to open.`);
+  }, [clearUndoTimer, scheduleUndoAutoDismiss, setVoiceMessage, toggleTodoStatus]);
 
-    completionTimeoutRef.current = window.setTimeout(() => {
-      completionTimeoutRef.current = null;
-      if (completionIntervalRef.current) {
-        window.clearInterval(completionIntervalRef.current);
-        completionIntervalRef.current = null;
-      }
-      const todoToComplete = todos.find((item) => item._id === todo._id);
-      setPendingCompleteId('');
-      setPendingCompleteSeconds(1);
-      if (todoToComplete) {
-        void toggleTodoStatus(todoToComplete);
-      }
-    }, MOBILE_COMPLETE_DELAY_MS);
-  }, [
-    clearPendingCompletion,
-    completionIntervalRef,
-    completionTimeoutRef,
-    isMobile,
-    pendingCompleteId,
-    setPendingCompleteId,
-    setPendingCompleteSeconds,
-    setVoiceMessage,
-    todos,
-    toggleTodoStatus,
-  ]);
+  const handleDeleteTodo = useCallback((todoId) => {
+    removeFromUndoItems(todoId);
+    return deleteTodo(todoId);
+  }, [deleteTodo, removeFromUndoItems]);
+
+  const handleRetryTodo = useCallback((todo) => {
+    if (todo?._id) {
+      clearItemFailure(todo._id);
+    }
+    handleToggleTodo(todo);
+  }, [clearItemFailure, handleToggleTodo]);
 
   const {
     syncingQueue: legacySyncingQueue,
@@ -555,7 +619,7 @@ export default function ShoppingListView({ currentUserId }) {
     failedTodoMessage,
     setFailedTodoId,
     setFailedTodoMessage,
-    retryTodoAction,
+    retryTodoAction: handleRetryTodo,
     formatSyncTimeLabel,
   });
   const syncingQueue = legacySyncingQueue || durableCreates.busy;
@@ -597,7 +661,7 @@ export default function ShoppingListView({ currentUserId }) {
     const failedTodo = failedTodoId ? todos.find((todo) => todo._id === failedTodoId) : null;
     const action = offlineQueue.length + durablePendingCount > 0
       ? retryShoppingSync
-      : (failedTodo ? () => retryTodoAction(failedTodo) : null);
+      : (failedTodo ? () => handleRetryTodo(failedTodo) : null);
 
     return {
       ...quickAddSyncState,
@@ -612,7 +676,7 @@ export default function ShoppingListView({ currentUserId }) {
     durablePendingCount,
     quickAddSyncState,
     retryShoppingSync,
-    retryTodoAction,
+    handleRetryTodo,
     syncingQueue,
     todos,
   ]);
@@ -622,6 +686,7 @@ export default function ShoppingListView({ currentUserId }) {
     queueCount: offlineQueue.length + durablePendingCount,
     lastSyncLabel: formatSyncTimeLabel(lastSyncedAt),
   }), [isOnline, lastSyncedAt, offlineQueue.length, durablePendingCount, selectedProject]);
+  const showMobileSyncCenter = !isOnline || syncingQueue || offlineQueue.length > 0 || Boolean(failedTodoId);
 
   if (loadingProjects) {
     return (
@@ -633,7 +698,7 @@ export default function ShoppingListView({ currentUserId }) {
 
   return (
     <>
-      <div className="px-3 py-4 sm:px-6 lg:px-8 lg:py-8">
+      <div className="px-3 pb-24 pt-4 sm:px-6 sm:pb-10 lg:px-8 lg:py-8">
         <div className="mx-auto max-w-7xl">
           <div className={isMobile ? 'space-y-4' : 'grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)]'}>
             {!isMobile ? (
@@ -741,7 +806,7 @@ export default function ShoppingListView({ currentUserId }) {
                     TrashIcon={Trash2}
                     completedTodoGroups={completedTodoGroups}
                     completedTodos={completedTodos}
-                    deleteTodo={deleteTodo}
+                    deleteTodo={handleDeleteTodo}
                     desktopCompact={desktopCompact}
                     editingError={editingError}
                     editingTitle={editingTitle}
@@ -749,6 +814,7 @@ export default function ShoppingListView({ currentUserId }) {
                     emptyState={shoppingEmptyState}
                     failedTodoId={failedTodoId}
                     failedTodoMessage={failedTodoMessage}
+                    failedTodosById={failedTodosById}
                     handleCancelEditingTodo={handleCancelEditingTodo}
                     handleSaveEditingTodo={handleSaveEditingTodo}
                     handleStartEditingTodo={handleStartEditingTodo}
@@ -760,12 +826,11 @@ export default function ShoppingListView({ currentUserId }) {
                     offlineQueue={offlineQueue}
                     openTodos={openTodos}
                     onAddAgain={handleAddAgainTodo}
-                    pendingCompleteId={pendingCompleteId}
-                    pendingCompleteSeconds={pendingCompleteSeconds}
                     queuedTodoIds={queuedTodoIds}
                     retryShoppingSync={retryShoppingSync}
-                    retryTodoAction={retryTodoAction}
+                    retryTodoAction={handleRetryTodo}
                     savingTodoAction={savingTodoAction}
+                    savingTodoActionsById={savingTodoActionsById}
                     savingTodoId={savingTodoId}
                     selectedProjectId={selectedProjectId}
                     setDesktopCompact={setDesktopCompact}
@@ -791,11 +856,17 @@ export default function ShoppingListView({ currentUserId }) {
         onMembershipChanged={loadProjects}
       />
       <MobileSyncCenter
-        shouldShow={!isOnline || syncingQueue || offlineQueue.length > 0 || Boolean(failedTodoId)}
+        shouldShow={showMobileSyncCenter}
         title="Shopping sync"
         summary={shoppingSyncSummary}
         queueCount={offlineQueue.length}
         items={syncCenterItems}
+      />
+      <ShoppingListUndoBar
+        items={undoItems}
+        offsetForSyncButton={showMobileSyncCenter}
+        onUndo={handleUndoRecentBought}
+        onDismiss={clearUndoItems}
       />
     </>
   );

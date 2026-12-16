@@ -1031,3 +1031,112 @@ export const fetchPaginatedShoppingTodos = async ({
   };
 };
 
+export const SHOPPING_UNDO_MAX_ITEMS = 10;
+
+const normalizeUndoEntry = (entry = null) => {
+  const id = String(entry?.id || '').trim();
+  if (!id) return null;
+  const operationId = String(entry?.operationId || '').trim();
+  const title = String(entry?.title || '').trim() || 'Grocery item';
+  const completedAt = String(entry?.completedAt || '');
+  return {
+    id,
+    operationId,
+    title,
+    completedAt,
+  };
+};
+
+export const pushShoppingUndoItem = (items = [], entry = null, maxItems = SHOPPING_UNDO_MAX_ITEMS) => {
+  const current = Array.isArray(items) ? items : [];
+  const normalized = normalizeUndoEntry(entry);
+  if (!normalized) return current;
+
+  const limit = Number.isSafeInteger(maxItems) && maxItems > 0 ? maxItems : SHOPPING_UNDO_MAX_ITEMS;
+  const deduplicated = current.filter((item) => {
+    if (!item) return false;
+    if (item.id === normalized.id) return false;
+    if (normalized.operationId && item.operationId === normalized.operationId) return false;
+    return true;
+  });
+
+  const next = [...deduplicated, normalized];
+  return next.length > limit ? next.slice(next.length - limit) : next;
+};
+
+export const removeShoppingUndoItem = (items = [], target = '') => {
+  const current = Array.isArray(items) ? items : [];
+  const targetId = typeof target === 'string'
+    ? String(target || '').trim()
+    : String(target?.id || target?._id || '').trim();
+  const targetOperationId = typeof target === 'string'
+    ? ''
+    : String(target?.operationId || target?._shoppingOperationId || '').trim();
+
+  if (!targetId && !targetOperationId) return current;
+
+  const next = current.filter((item) => {
+    if (!item) return false;
+    if (targetId && item.id === targetId) return false;
+    if (targetOperationId && item.operationId === targetOperationId) return false;
+    return true;
+  });
+
+  return next.length === current.length ? current : next;
+};
+
+export const formatShoppingUndoSummary = (items = []) => {
+  const current = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (current.length === 0) return null;
+
+  const latest = current[current.length - 1];
+  const latestTitle = String(latest?.title || '').trim() || 'Grocery item';
+  if (current.length === 1) {
+    return {
+      count: 1,
+      latest: { ...latest, title: latestTitle },
+      headline: `Marked ${latestTitle} as bought`,
+      detail: '',
+    };
+  }
+
+  return {
+    count: current.length,
+    latest: { ...latest, title: latestTitle },
+    headline: `Marked ${current.length} items as bought`,
+    detail: `Undo restores ${latestTitle}`,
+  };
+};
+
+export const findUndoTargetTodo = (todos = [], entry = null) => {
+  if (!entry || !Array.isArray(todos) || todos.length === 0) return null;
+  const doneTodos = todos.filter((todo) => todo && todo.status === 'Done');
+  if (doneTodos.length === 0) return null;
+
+  const entryId = String(entry.id || '').trim();
+  if (entryId) {
+    const exactMatch = doneTodos.find((todo) => todo._id === entryId);
+    if (exactMatch) return exactMatch;
+  }
+
+  const operationId = String(entry.operationId || '').trim();
+  if (operationId) {
+    const operationMatch = doneTodos.find((todo) => todo._shoppingOperationId === operationId);
+    if (operationMatch) return operationMatch;
+  }
+
+  const titleKey = normalizeShoppingTodoTitle(entry.title);
+  if (titleKey) {
+    const titleMatches = doneTodos
+      .filter((todo) => normalizeShoppingTodoTitle(todo.title) === titleKey)
+      .sort((left, right) => {
+        const leftTime = getTodoActivityTime(left);
+        const rightTime = getTodoActivityTime(right);
+        return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0);
+      });
+    if (titleMatches.length > 0) return titleMatches[0];
+  }
+
+  return null;
+};
+

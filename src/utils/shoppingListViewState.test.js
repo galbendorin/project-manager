@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   SHOPPING_TODO_MAX_PAGES,
   SHOPPING_TODO_PAGE_SIZE,
+  SHOPPING_UNDO_MAX_ITEMS,
   applyShoppingQueueToTodos,
   buildMealPlanShoppingSyncPreview,
   buildShoppingTodoCursorFilter,
@@ -11,7 +12,9 @@ import {
   fetchPaginatedShoppingTodos,
   filterOpenShoppingTodos,
   findUncertainShoppingCreateMatch,
+  findUndoTargetTodo,
   formatShoppingAddSummary,
+  formatShoppingUndoSummary,
   getShoppingEmptyState,
   getShoppingOfflineReadinessState,
   getShoppingQuickAddActionLabel,
@@ -26,6 +29,8 @@ import {
   planShoppingListAdds,
   pickNewestShoppingOfflineState,
   pickPreferredShoppingProject,
+  pushShoppingUndoItem,
+  removeShoppingUndoItem,
 } from './shoppingListViewState.js';
 
 test('normalizeShoppingOfflineState returns a safe empty shape for invalid input', () => {
@@ -937,3 +942,96 @@ test('fetchPaginatedShoppingTodos handles keyset cursor pagination, concurrent m
   assert.equal(overflow.data, null);
   assert.match(overflow.error.message, /too many items/i);
 });
+
+test('pushShoppingUndoItem and removeShoppingUndoItem maintain deduplicated LIFO stack capped to maxItems', () => {
+  assert.equal(SHOPPING_UNDO_MAX_ITEMS, 10);
+
+  let stack = [];
+  assert.equal(pushShoppingUndoItem(stack, null), stack);
+  assert.equal(pushShoppingUndoItem(stack, { title: 'No ID' }), stack);
+
+  stack = pushShoppingUndoItem(stack, { id: 'todo-1', title: 'Milk' });
+  stack = pushShoppingUndoItem(stack, { id: 'todo-2', operationId: 'op-2', title: 'Eggs' });
+  stack = pushShoppingUndoItem(stack, { id: 'todo-3', title: 'Bread' });
+  assert.deepEqual(stack.map((item) => item.id), ['todo-1', 'todo-2', 'todo-3']);
+
+  // Deduplicating by ID moves entry to latest position
+  stack = pushShoppingUndoItem(stack, { id: 'todo-1', title: 'Whole milk' });
+  assert.deepEqual(stack.map((item) => item.id), ['todo-2', 'todo-3', 'todo-1']);
+  assert.equal(stack[2].title, 'Whole milk');
+
+  // Deduplicating by operationId updates entry when local ID changes
+  stack = pushShoppingUndoItem(stack, { id: 'server-2', operationId: 'op-2', title: 'Eggs' });
+  assert.deepEqual(stack.map((item) => item.id), ['todo-3', 'todo-1', 'server-2']);
+
+  // Removal by ID string or object target
+  const withoutTodo1 = removeShoppingUndoItem(stack, 'todo-1');
+  assert.deepEqual(withoutTodo1.map((item) => item.id), ['todo-3', 'server-2']);
+  const withoutOp2 = removeShoppingUndoItem(withoutTodo1, { operationId: 'op-2' });
+  assert.deepEqual(withoutOp2.map((item) => item.id), ['todo-3']);
+
+  // Cap trims oldest items
+  let capped = [];
+  for (let i = 1; i <= 12; i += 1) {
+    capped = pushShoppingUndoItem(capped, { id: `todo-${i}`, title: `Item ${i}` });
+  }
+  assert.equal(capped.length, 10);
+  assert.equal(capped[0].id, 'todo-3');
+  assert.equal(capped[9].id, 'todo-12');
+});
+
+test('formatShoppingUndoSummary returns empty, single-item, and multi-item LIFO copy', () => {
+  assert.equal(formatShoppingUndoSummary([]), null);
+
+  assert.deepEqual(
+    formatShoppingUndoSummary([{ id: 'todo-1', title: 'Milk' }]),
+    {
+      count: 1,
+      latest: { id: 'todo-1', title: 'Milk' },
+      headline: 'Marked Milk as bought',
+      detail: '',
+    },
+  );
+
+  assert.deepEqual(
+    formatShoppingUndoSummary([
+      { id: 'todo-1', title: 'Milk' },
+      { id: 'todo-2', title: 'Eggs' },
+      { id: 'todo-3', title: 'Bread' },
+    ]),
+    {
+      count: 3,
+      latest: { id: 'todo-3', title: 'Bread' },
+      headline: 'Marked 3 items as bought',
+      detail: 'Undo restores Bread',
+    },
+  );
+});
+
+test('findUndoTargetTodo resolves by _id, operationId, or normalized title among Done todos only', () => {
+  const todos = [
+    { _id: 'todo-open', title: 'Milk', status: 'Open', updatedAt: '2026-12-16T12:00:00.000Z' },
+    { _id: 'todo-old-done', title: 'Eggs', status: 'Done', completedAt: '2026-12-16T10:00:00.000Z' },
+    { _id: 'todo-promoted-done', title: 'Eggs', status: 'Done', completedAt: '2026-12-16T11:30:00.000Z' },
+    { _id: 'local-pending', _shoppingOperationId: 'op-bread', title: 'Bread', status: 'Done' },
+  ];
+
+  // Exact _id match for Done item
+  assert.equal(findUndoTargetTodo(todos, { id: 'todo-old-done', title: 'Eggs' })?._id, 'todo-old-done');
+
+  // Matches operationId even if id promoted or differs
+  assert.equal(
+    findUndoTargetTodo(todos, { id: 'other-id', operationId: 'op-bread', title: 'Bread' })?._id,
+    'local-pending',
+  );
+
+  // Falls back to most recently completed matching title when promoted to server ID
+  assert.equal(
+    findUndoTargetTodo(todos, { id: 'local-id-gone', title: '  eggs ' })?._id,
+    'todo-promoted-done',
+  );
+
+  // Never matches an already Open item
+  assert.equal(findUndoTargetTodo(todos, { id: 'todo-open', title: 'Milk' }), null);
+});
+

@@ -36,27 +36,106 @@ export function useShoppingListActions({
   beginTodoMutation,
 }) {
   const todos = displayedTodos.filter(todo => !todo._shoppingOperationId);
+  const todosRef = useRef(todos);
+  todosRef.current = todos;
+  const actionScope = `${currentUserId || ''}:${selectedProject?.id || ''}`;
+  const actionScopeRef = useRef(actionScope);
+  actionScopeRef.current = actionScope;
+
   const [savingItems, setSavingItems] = useState(false);
-  const [pendingCompleteId, setPendingCompleteId] = useState('');
-  const [pendingCompleteSeconds, setPendingCompleteSeconds] = useState(1);
-  const [savingTodoId, setSavingTodoId] = useState('');
-  const [savingTodoAction, setSavingTodoAction] = useState('');
-  const [failedTodoId, setFailedTodoId] = useState('');
-  const [failedTodoMessage, setFailedTodoMessage] = useState('');
-  const completionTimeoutRef = useRef(null);
-  const completionIntervalRef = useRef(null);
+  const [savingTodoActionsById, setSavingTodoActionsById] = useState({});
+  const savingTodoActionsRef = useRef({});
+  const [failedTodosById, setFailedTodosById] = useState({});
+  const failedTodosRef = useRef({});
+  const lastExternalFailedTodoIdRef = useRef('');
   const supportsShoppingFieldsRef = useRef(true);
+  const toggleSeqByIdRef = useRef(new Map());
+  const toggleQueueByIdRef = useRef(new Map());
+
+  const savingEntries = Object.entries(savingTodoActionsById);
+  const [savingTodoId = '', savingTodoAction = ''] = savingEntries[savingEntries.length - 1] || [];
+  const failedEntries = Object.entries(failedTodosById);
+  const [failedTodoId = '', failedTodoMessage = ''] = failedEntries[failedEntries.length - 1] || [];
 
   useEffect(() => {
-    return () => {
-      if (completionTimeoutRef.current) {
-        window.clearTimeout(completionTimeoutRef.current);
-      }
-      if (completionIntervalRef.current) {
-        window.clearInterval(completionIntervalRef.current);
-      }
-    };
+    savingTodoActionsRef.current = {};
+    setSavingTodoActionsById({});
+    failedTodosRef.current = {};
+    setFailedTodosById({});
+    lastExternalFailedTodoIdRef.current = '';
+  }, [actionScope]);
+
+  const setItemSaving = useCallback((todoId, actionLabel) => {
+    if (!todoId) return;
+    const next = { ...savingTodoActionsRef.current, [todoId]: actionLabel };
+    savingTodoActionsRef.current = next;
+    setSavingTodoActionsById(next);
   }, []);
+
+  const clearItemSaving = useCallback((todoId) => {
+    if (!todoId || !Object.prototype.hasOwnProperty.call(savingTodoActionsRef.current, todoId)) return;
+    const next = { ...savingTodoActionsRef.current };
+    delete next[todoId];
+    savingTodoActionsRef.current = next;
+    setSavingTodoActionsById(next);
+  }, []);
+
+  const setItemFailure = useCallback((todoId, message) => {
+    if (!todoId) return;
+    const resolvedMessage = message || 'Unable to update this grocery right now.';
+    lastExternalFailedTodoIdRef.current = todoId;
+    const next = { ...failedTodosRef.current, [todoId]: resolvedMessage };
+    failedTodosRef.current = next;
+    setFailedTodosById(next);
+  }, []);
+
+  const clearItemFailure = useCallback((todoId) => {
+    if (!todoId || !Object.prototype.hasOwnProperty.call(failedTodosRef.current, todoId)) return;
+    const next = { ...failedTodosRef.current };
+    delete next[todoId];
+    failedTodosRef.current = next;
+    setFailedTodosById(next);
+    if (lastExternalFailedTodoIdRef.current === todoId) {
+      lastExternalFailedTodoIdRef.current = '';
+    }
+  }, []);
+
+  const setFailedTodoId = useCallback((nextId) => {
+    const id = String(nextId || '').trim();
+    if (!id) {
+      lastExternalFailedTodoIdRef.current = '';
+      if (Object.keys(failedTodosRef.current).length > 0) {
+        failedTodosRef.current = {};
+        setFailedTodosById({});
+      }
+      return;
+    }
+    lastExternalFailedTodoIdRef.current = id;
+    const existingMessage = failedTodosRef.current[id] || 'Unable to sync this grocery right now.';
+    const next = { ...failedTodosRef.current, [id]: existingMessage };
+    failedTodosRef.current = next;
+    setFailedTodosById(next);
+  }, []);
+
+  const setFailedTodoMessage = useCallback((nextMessage) => {
+    const message = String(nextMessage || '').trim();
+    const targetId = lastExternalFailedTodoIdRef.current;
+    if (!message) {
+      if (!targetId) {
+        if (Object.keys(failedTodosRef.current).length > 0) {
+          failedTodosRef.current = {};
+          setFailedTodosById({});
+        }
+        return;
+      }
+      clearItemFailure(targetId);
+      return;
+    }
+    if (!targetId) return;
+    const next = { ...failedTodosRef.current, [targetId]: message };
+    failedTodosRef.current = next;
+    setFailedTodosById(next);
+  }, [clearItemFailure]);
 
   const getSelectClause = useCallback(() => (
     supportsShoppingFieldsRef.current ? manualTodoSelect : legacyManualTodoSelect
@@ -145,19 +224,6 @@ export function useShoppingListActions({
     throw new Error('Shopping List has too many open items to confirm right now.');
   }, [getSelectClause, isMissingSchemaFieldError, legacyManualTodoSelect, mapManualTodoRow, shoppingExtraFields]);
 
-  const clearPendingCompletion = useCallback(() => {
-    if (completionTimeoutRef.current) {
-      window.clearTimeout(completionTimeoutRef.current);
-      completionTimeoutRef.current = null;
-    }
-    if (completionIntervalRef.current) {
-      window.clearInterval(completionIntervalRef.current);
-      completionIntervalRef.current = null;
-    }
-    setPendingCompleteId('');
-    setPendingCompleteSeconds(1);
-  }, []);
-
   const queueShoppingPlan = useCallback((plan, baseTodos, { uncertainCommit = false } = {}) => {
     if (!selectedProject?.id) return plan;
 
@@ -243,15 +309,30 @@ export function useShoppingListActions({
     sortTodos,
   ]);
 
-  const queueTodoPatch = useCallback((todoId, nextTodos, patch) => {
-    if (!selectedProject?.id) return;
+  const queueTodoPatch = useCallback((todoId, patch, fallbackTodo = null) => {
+    if (!selectedProject?.id || !todoId) return;
+    const projectId = selectedProject.id;
     const cachedState = loadShoppingOfflineState(currentUserId);
+    const existingCachedTodos = cachedState.todosByProject?.[projectId];
+    const baseTodos = Array.isArray(existingCachedTodos) && existingCachedTodos.length > 0
+      ? existingCachedTodos
+      : todosRef.current;
+    let matched = false;
+    let nextTodos = (Array.isArray(baseTodos) ? baseTodos : []).map((item) => {
+      if (item._id !== todoId) return item;
+      matched = true;
+      return { ...item, ...patch };
+    });
+    if (!matched && fallbackTodo) {
+      nextTodos = [...nextTodos, { ...fallbackTodo, ...patch }];
+    }
+    nextTodos = sortTodos(nextTodos);
     persistOfflineState({
       ...cachedState,
-      selectedProjectId: selectedProject.id,
+      selectedProjectId: projectId,
       todosByProject: {
         ...(cachedState.todosByProject || {}),
-        [selectedProject.id]: nextTodos,
+        [projectId]: nextTodos,
       },
       queue: enqueueUpdate(cachedState.queue || [], todoId, patch),
     });
@@ -260,6 +341,7 @@ export function useShoppingListActions({
     loadShoppingOfflineState,
     persistOfflineState,
     selectedProject?.id,
+    sortTodos,
   ]);
 
   const addItemsAction = useCallback(async (titles, options = {}) => {
@@ -484,129 +566,190 @@ export function useShoppingListActions({
   ]);
 
   const toggleTodoStatusAction = useCallback(async (todo) => {
+    if (!todo?._id || !selectedProject?.id) {
+      return { ok: false, message: 'Unable to update this grocery right now.' };
+    }
     const nextStatus = todo.status === 'Done' ? 'Open' : 'Done';
+    const actionLabel = nextStatus === 'Done' ? 'complete' : 'reopen';
     if (todo._shoppingOperationId) {
       const result = await durableCreates.edit(todo, { status: nextStatus });
-      if (result.cancelled) return;
-      setFailedTodoId(result.ok ? '' : todo._id);
-      setFailedTodoMessage(result.message || '');
-      return;
+      if (result.cancelled) return { ok: false, cancelled: true };
+      if (result.ok) {
+        clearItemFailure(todo._id);
+        return { ok: true, status: nextStatus, todo: { ...todo, status: nextStatus } };
+      }
+      const message = result.message || 'Unable to update this grocery right now.';
+      setItemFailure(todo._id, message);
+      return { ok: false, message };
     }
     if (durableCreates?.enabled && isOfflineTempId(todo._id)) {
-      setFailedTodoId(todo._id);
-      setFailedTodoMessage('This older addition must finish syncing before it can be changed.');
-      return;
+      const message = 'This older addition must finish syncing before it can be changed.';
+      setItemFailure(todo._id, message);
+      return { ok: false, message };
     }
+    if (savingTodoActionsRef.current[todo._id] === actionLabel) {
+      return { ok: true, duplicate: true, status: nextStatus, todo };
+    }
+
+    const projectId = selectedProject.id;
+    const capturedScope = actionScopeRef.current;
+    const seq = (toggleSeqByIdRef.current.get(todo._id) || 0) + 1;
+    toggleSeqByIdRef.current.set(todo._id, seq);
+
     const completedAt = nextStatus === 'Done' ? new Date().toISOString() : null;
     const updatedAt = new Date().toISOString();
-    const actionLabel = nextStatus === 'Done' ? 'complete' : 'reopen';
 
-    const previous = todos;
-    setFailedTodoId('');
-    setFailedTodoMessage('');
-    setSavingTodoId(todo._id);
-    setSavingTodoAction(actionLabel);
-    const optimisticTodos = sortTodos(todos.map((item) => (
-      item._id === todo._id
-        ? {
-          ...item,
-          status: nextStatus,
-          completedAt,
-          updatedAt,
-        }
-        : item
+    clearItemFailure(todo._id);
+    setItemSaving(todo._id, actionLabel);
+
+    const previousTodo = todosRef.current.find((item) => item._id === todo._id) || todo;
+    const optimisticTodo = {
+      ...previousTodo,
+      status: nextStatus,
+      completedAt,
+      updatedAt,
+    };
+    const nextOptimisticTodos = sortTodos(todosRef.current.map((item) => (
+      item._id === todo._id ? optimisticTodo : item
     )));
-    setTodos(optimisticTodos);
+    todosRef.current = nextOptimisticTodos;
+    setTodos((previousItems) => {
+      const list = Array.isArray(previousItems) ? previousItems : todosRef.current;
+      const nextTodos = sortTodos(list.map((item) => (
+        item._id === todo._id ? optimisticTodo : item
+      )));
+      todosRef.current = nextTodos;
+      return nextTodos;
+    });
 
     if (!isOnline || isOfflineTempId(todo._id)) {
-      queueTodoPatch(todo._id, optimisticTodos, {
+      queueTodoPatch(todo._id, {
         status: nextStatus,
         completedAt,
         updatedAt,
-      });
-      setSavingTodoId('');
-      setSavingTodoAction('');
-      return;
-    }
-
-    let selectClause = getSelectClause();
-    let { data, error } = await supabase
-      .from('manual_todos')
-      .update({
-        status: nextStatus,
-        completed_at: completedAt,
-        updated_at: updatedAt,
-      })
-      .eq('id', todo._id)
-      .select(selectClause)
-      .single();
-
-    if (error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(error, shoppingExtraFields)) {
-      supportsShoppingFieldsRef.current = false;
-      selectClause = legacyManualTodoSelect;
-      ({ data, error } = await supabase
-        .from('manual_todos')
-        .update({
-          status: nextStatus,
-          completed_at: completedAt,
-          updated_at: updatedAt,
-        })
-        .eq('id', todo._id)
-        .select(selectClause)
-        .single());
-    }
-
-    if (error) {
-      if (isLikelyNetworkError(error, { online: isOnline && !isOfflineBrowser() })) {
-        queueTodoPatch(todo._id, optimisticTodos, {
-          status: nextStatus,
-          completedAt,
-          updatedAt,
-        });
-        setSavingTodoId('');
-        setSavingTodoAction('');
-        return;
+      }, optimisticTodo);
+      if (toggleSeqByIdRef.current.get(todo._id) === seq) {
+        clearItemSaving(todo._id);
       }
-      setTodos(previous);
-      setFailedTodoId(todo._id);
-      setFailedTodoMessage(
-        isOfflineBrowser()
-          ? 'Your connection dropped before this grocery was saved. Please try again.'
-          : (error.message || 'Unable to update this grocery right now.')
-      );
-      setSavingTodoId('');
-      setSavingTodoAction('');
-      return;
+      return { ok: true, status: nextStatus, todo: optimisticTodo, queued: true };
     }
 
-    setTodos((previousItems) => {
-      const nextTodos = sortTodos(previousItems.map((item) => (
-        item._id === todo._id ? mapManualTodoRow(data) : item
-      )));
-      const cachedState = loadShoppingOfflineState(currentUserId);
-      persistOfflineState({
-        ...cachedState,
-        selectedProjectId: selectedProject?.id || cachedState.selectedProjectId,
-        todosByProject: {
-          ...(cachedState.todosByProject || {}),
-          [selectedProject.id]: nextTodos,
-        },
-        lastSyncedAt: new Date().toISOString(),
+    const executeNetworkToggle = async () => {
+      const isLatest = () => (
+        actionScopeRef.current === capturedScope
+        && toggleSeqByIdRef.current.get(todo._id) === seq
+      );
+
+      let data = null;
+      let error = null;
+      try {
+        let selectClause = getSelectClause();
+        ({ data, error } = await supabase
+          .from('manual_todos')
+          .update({
+            status: nextStatus,
+            completed_at: completedAt,
+            updated_at: updatedAt,
+          })
+          .eq('id', todo._id)
+          .select(selectClause)
+          .single());
+
+        if (error && supportsShoppingFieldsRef.current && isMissingSchemaFieldError(error, shoppingExtraFields)) {
+          supportsShoppingFieldsRef.current = false;
+          selectClause = legacyManualTodoSelect;
+          ({ data, error } = await supabase
+            .from('manual_todos')
+            .update({
+              status: nextStatus,
+              completed_at: completedAt,
+              updated_at: updatedAt,
+            })
+            .eq('id', todo._id)
+            .select(selectClause)
+            .single());
+        }
+      } catch (caughtError) {
+        error = caughtError || new Error('Unable to update this grocery right now.');
+      }
+
+      if (!isLatest()) {
+        return { ok: false, stale: true };
+      }
+
+      if (error) {
+        if (isLikelyNetworkError(error, { online: isOnline && !isOfflineBrowser() })) {
+          queueTodoPatch(todo._id, {
+            status: nextStatus,
+            completedAt,
+            updatedAt,
+          }, optimisticTodo);
+          clearItemSaving(todo._id);
+          return { ok: true, status: nextStatus, todo: optimisticTodo, queued: true };
+        }
+        setTodos((previousItems) => {
+          if (!isLatest()) return previousItems;
+          const list = Array.isArray(previousItems) ? previousItems : todosRef.current;
+          const nextTodos = sortTodos(list.map((item) => (
+            item._id === todo._id ? previousTodo : item
+          )));
+          todosRef.current = nextTodos;
+          return nextTodos;
+        });
+        const errorMessage = isOfflineBrowser()
+          ? 'Your connection dropped before this grocery was saved. Please try again.'
+          : (error.message || 'Unable to update this grocery right now.');
+        setItemFailure(todo._id, errorMessage);
+        clearItemSaving(todo._id);
+        return { ok: false, message: errorMessage };
+      }
+
+      const savedTodo = mapManualTodoRow(data);
+      setTodos((previousItems) => {
+        if (!isLatest()) return previousItems;
+        const list = Array.isArray(previousItems) ? previousItems : todosRef.current;
+        const nextTodos = sortTodos(list.map((item) => (
+          item._id === todo._id ? savedTodo : item
+        )));
+        todosRef.current = nextTodos;
+        const cachedState = loadShoppingOfflineState(currentUserId);
+        persistOfflineState({
+          ...cachedState,
+          selectedProjectId: projectId || cachedState.selectedProjectId,
+          todosByProject: {
+            ...(cachedState.todosByProject || {}),
+            [projectId]: nextTodos,
+          },
+          lastSyncedAt: new Date().toISOString(),
+        });
+        return nextTodos;
       });
-      return nextTodos;
+      clearItemSaving(todo._id);
+      clearItemFailure(todo._id);
+
+      if (nextStatus === 'Done' && isLatest()) {
+        await notifyShoppingListSubscribers({
+          projectId,
+          itemTitles: [savedTodo?.title || todo.title],
+          eventType: 'bought',
+        });
+      }
+
+      return { ok: true, status: nextStatus, todo: savedTodo };
+    };
+
+    const previousChain = toggleQueueByIdRef.current.get(todo._id) || Promise.resolve();
+    const taskPromise = previousChain.catch(() => {}).then(executeNetworkToggle);
+    toggleQueueByIdRef.current.set(todo._id, taskPromise);
+    taskPromise.finally(() => {
+      if (toggleQueueByIdRef.current.get(todo._id) === taskPromise) {
+        toggleQueueByIdRef.current.delete(todo._id);
+      }
     });
-    if (nextStatus === 'Done') {
-      await notifyShoppingListSubscribers({
-        projectId: selectedProject.id,
-        itemTitles: [todo.title],
-        eventType: 'bought',
-      });
-    }
-    setSavingTodoId('');
-    setSavingTodoAction('');
-    setFailedTodoId('');
-    setFailedTodoMessage('');
+    return taskPromise;
   }, [
+    clearItemFailure,
+    clearItemSaving,
     currentUserId,
     durableCreates,
     getSelectClause,
@@ -618,16 +761,16 @@ export function useShoppingListActions({
     persistOfflineState,
     queueTodoPatch,
     selectedProject?.id,
+    setItemFailure,
+    setItemSaving,
     setTodos,
     shoppingExtraFields,
     sortTodos,
-    todos,
   ]);
 
   const deleteTodoAction = useCallback(async (todoId) => {
     const pendingTodo = displayedTodos.find(item => item._id === todoId);
     if (pendingTodo?._shoppingOperationId) {
-      clearPendingCompletion();
       const result = await durableCreates.edit(pendingTodo, { cancel: true });
       if (!result.ok) setTodoError(result.message);
       return;
@@ -636,26 +779,35 @@ export function useShoppingListActions({
       setTodoError('This older addition must finish syncing before it can be removed.');
       return;
     }
-    if (pendingCompleteId === todoId) {
-      clearPendingCompletion();
-    }
-    if (failedTodoId === todoId) {
-      setFailedTodoId('');
-      setFailedTodoMessage('');
-    }
-    const deletedTodo = todos.find((item) => item._id === todoId) || null;
-    const previous = todos;
-    const nextTodos = todos.filter((item) => item._id !== todoId);
-    setTodos(nextTodos);
+    const projectId = selectedProject?.id || '';
+    const capturedScope = actionScopeRef.current;
+    const seq = (toggleSeqByIdRef.current.get(todoId) || 0) + 1;
+    toggleSeqByIdRef.current.set(todoId, seq);
+    clearItemFailure(todoId);
+    clearItemSaving(todoId);
+
+    const deletedTodo = todosRef.current.find((item) => item._id === todoId) || null;
+    const nextAfterDelete = todosRef.current.filter((item) => item._id !== todoId);
+    todosRef.current = nextAfterDelete;
+    setTodos(nextAfterDelete);
+
+    const buildCachedAfterDelete = (cachedState) => {
+      const cachedProjectTodos = cachedState.todosByProject?.[projectId];
+      const baseList = Array.isArray(cachedProjectTodos) && cachedProjectTodos.length > 0
+        ? cachedProjectTodos
+        : nextAfterDelete;
+      return (Array.isArray(baseList) ? baseList : []).filter((item) => item._id !== todoId);
+    };
 
     if (!isOnline || isOfflineTempId(todoId)) {
       const cachedState = loadShoppingOfflineState(currentUserId);
+      const nextTodos = buildCachedAfterDelete(cachedState);
       persistOfflineState({
         ...cachedState,
-        selectedProjectId: selectedProject?.id || cachedState.selectedProjectId,
+        selectedProjectId: projectId || cachedState.selectedProjectId,
         todosByProject: {
           ...(cachedState.todosByProject || {}),
-          [selectedProject.id]: nextTodos,
+          [projectId]: nextTodos,
         },
         queue: enqueueDelete(cachedState.queue || [], todoId),
       });
@@ -667,56 +819,68 @@ export function useShoppingListActions({
       .delete()
       .eq('id', todoId);
 
+    if (actionScopeRef.current !== capturedScope) return;
+
     if (error) {
       if (isLikelyNetworkError(error, { online: isOnline && !isOfflineBrowser() })) {
         const cachedState = loadShoppingOfflineState(currentUserId);
+        const nextTodos = buildCachedAfterDelete(cachedState);
         persistOfflineState({
           ...cachedState,
-          selectedProjectId: selectedProject?.id || cachedState.selectedProjectId,
+          selectedProjectId: projectId || cachedState.selectedProjectId,
           todosByProject: {
             ...(cachedState.todosByProject || {}),
-            [selectedProject.id]: nextTodos,
+            [projectId]: nextTodos,
           },
           queue: enqueueDelete(cachedState.queue || [], todoId),
         });
         return;
       }
-      setTodos(previous);
+      if (deletedTodo) {
+        setTodos((previousItems) => {
+          const list = Array.isArray(previousItems) ? previousItems : todosRef.current;
+          const restored = list.some((item) => item._id === todoId)
+            ? list
+            : sortTodos([...list, deletedTodo]);
+          todosRef.current = restored;
+          return restored;
+        });
+      }
       setTodoError(error.message || 'Unable to remove this grocery right now.');
       return;
     }
 
     const cachedState = loadShoppingOfflineState(currentUserId);
+    const nextTodos = buildCachedAfterDelete(cachedState);
     persistOfflineState({
       ...cachedState,
-      selectedProjectId: selectedProject?.id || cachedState.selectedProjectId,
+      selectedProjectId: projectId || cachedState.selectedProjectId,
       todosByProject: {
         ...(cachedState.todosByProject || {}),
-        [selectedProject.id]: nextTodos,
+        [projectId]: nextTodos,
       },
       lastSyncedAt: new Date().toISOString(),
     });
     if (deletedTodo?.title) {
       await notifyShoppingListSubscribers({
-        projectId: selectedProject.id,
+        projectId,
         itemTitles: [deletedTodo.title],
         eventType: 'deleted',
       });
     }
   }, [
-    clearPendingCompletion,
+    clearItemFailure,
+    clearItemSaving,
     currentUserId,
     durableCreates,
     displayedTodos,
-    failedTodoId,
     isOnline,
     loadShoppingOfflineState,
-    pendingCompleteId,
     persistOfflineState,
     selectedProject?.id,
     setTodoError,
     setTodos,
-    todos,
+    sortTodos,
   ]);
 
   const updateTodoTitleAction = useCallback(async (todo, nextTitle) => {
@@ -735,31 +899,29 @@ export function useShoppingListActions({
       return { ok: true };
     }
 
+    const projectId = selectedProject?.id || '';
     const updatedAt = new Date().toISOString();
-    const previous = todos;
-    const optimisticTodos = sortTodos(todos.map((item) => (
-      item._id === todo._id
-        ? {
-            ...item,
-            title,
-            updatedAt,
-          }
-        : item
+    const previousTodo = todosRef.current.find((item) => item._id === todo._id) || todo;
+    const optimisticTodo = {
+      ...previousTodo,
+      title,
+      updatedAt,
+    };
+    const optimisticTodos = sortTodos(todosRef.current.map((item) => (
+      item._id === todo._id ? optimisticTodo : item
     )));
 
-    setFailedTodoId('');
-    setFailedTodoMessage('');
-    setSavingTodoId(todo._id);
-    setSavingTodoAction('edit');
+    clearItemFailure(todo._id);
+    setItemSaving(todo._id, 'edit');
+    todosRef.current = optimisticTodos;
     setTodos(optimisticTodos);
 
     if (!isOnline || isOfflineTempId(todo._id)) {
-      queueTodoPatch(todo._id, optimisticTodos, {
+      queueTodoPatch(todo._id, {
         title,
         updatedAt,
-      });
-      setSavingTodoId('');
-      setSavingTodoAction('');
+      }, optimisticTodo);
+      clearItemSaving(todo._id);
       return { ok: true };
     }
 
@@ -790,17 +952,22 @@ export function useShoppingListActions({
 
     if (error) {
       if (isLikelyNetworkError(error, { online: isOnline && !isOfflineBrowser() })) {
-        queueTodoPatch(todo._id, optimisticTodos, {
+        queueTodoPatch(todo._id, {
           title,
           updatedAt,
-        });
-        setSavingTodoId('');
-        setSavingTodoAction('');
+        }, optimisticTodo);
+        clearItemSaving(todo._id);
         return { ok: true, queued: true };
       }
-      setTodos(previous);
-      setSavingTodoId('');
-      setSavingTodoAction('');
+      setTodos((previousItems) => {
+        const list = Array.isArray(previousItems) ? previousItems : todosRef.current;
+        const nextTodos = sortTodos(list.map((item) => (
+          item._id === todo._id ? previousTodo : item
+        )));
+        todosRef.current = nextTodos;
+        return nextTodos;
+      });
+      clearItemSaving(todo._id);
       return {
         ok: false,
         message: isOfflineBrowser()
@@ -809,27 +976,31 @@ export function useShoppingListActions({
       };
     }
 
+    const savedTodo = mapManualTodoRow(data);
     setTodos((previousItems) => {
-      const nextTodos = sortTodos(previousItems.map((item) => (
-        item._id === todo._id ? mapManualTodoRow(data) : item
+      const list = Array.isArray(previousItems) ? previousItems : todosRef.current;
+      const nextTodos = sortTodos(list.map((item) => (
+        item._id === todo._id ? savedTodo : item
       )));
+      todosRef.current = nextTodos;
       const cachedState = loadShoppingOfflineState(currentUserId);
       persistOfflineState({
         ...cachedState,
-        selectedProjectId: selectedProject?.id || cachedState.selectedProjectId,
+        selectedProjectId: projectId || cachedState.selectedProjectId,
         todosByProject: {
           ...(cachedState.todosByProject || {}),
-          [selectedProject.id]: nextTodos,
+          [projectId]: nextTodos,
         },
         lastSyncedAt: new Date().toISOString(),
       });
       return nextTodos;
     });
 
-    setSavingTodoId('');
-    setSavingTodoAction('');
+    clearItemSaving(todo._id);
     return { ok: true };
   }, [
+    clearItemFailure,
+    clearItemSaving,
     currentUserId,
     durableCreates,
     getSelectClause,
@@ -841,10 +1012,10 @@ export function useShoppingListActions({
     persistOfflineState,
     queueTodoPatch,
     selectedProject?.id,
+    setItemSaving,
     setTodos,
     shoppingExtraFields,
     sortTodos,
-    todos,
   ]);
 
   const runMutation = useCallback(async (action, args) => {
@@ -857,31 +1028,27 @@ export function useShoppingListActions({
   const updateTodoTitle = useCallback((...args) => runMutation(updateTodoTitleAction, args), [runMutation, updateTodoTitleAction]);
 
   const retryTodoAction = useCallback((todo) => {
-    setFailedTodoId('');
-    setFailedTodoMessage('');
-    clearPendingCompletion();
-    void toggleTodoStatus(todo);
-  }, [clearPendingCompletion, toggleTodoStatus]);
+    if (todo?._id) {
+      clearItemFailure(todo._id);
+    }
+    return toggleTodoStatus(todo);
+  }, [clearItemFailure, toggleTodoStatus]);
 
   return {
     addItems,
-    clearPendingCompletion,
+    clearItemFailure,
     deleteTodo,
     failedTodoId,
     failedTodoMessage,
-    pendingCompleteId,
-    pendingCompleteSeconds,
+    failedTodosById,
     retryTodoAction,
     savingItems,
     savingTodoAction,
+    savingTodoActionsById,
     savingTodoId,
     setFailedTodoId,
     setFailedTodoMessage,
-    setPendingCompleteId,
-    setPendingCompleteSeconds,
     toggleTodoStatus,
     updateTodoTitle,
-    completionIntervalRef,
-    completionTimeoutRef,
   };
 }

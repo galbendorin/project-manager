@@ -94,6 +94,7 @@ export default function ShoppingListItemsPanel({
   emptyState,
   failedTodoId,
   failedTodoMessage,
+  failedTodosById = {},
   handleCancelEditingTodo,
   handleSaveEditingTodo,
   handleStartEditingTodo,
@@ -105,12 +106,11 @@ export default function ShoppingListItemsPanel({
   offlineQueue,
   openTodos,
   onAddAgain,
-  pendingCompleteId,
-  pendingCompleteSeconds,
   queuedTodoIds,
   retryShoppingSync,
   retryTodoAction,
   savingTodoAction,
+  savingTodoActionsById = {},
   savingTodoId,
   selectedProjectId = '',
   setDesktopCompact,
@@ -314,9 +314,14 @@ export default function ShoppingListItemsPanel({
                 </div>
               ) : filteredDisplayOpenTodos.map((todo, index) => {
                 const isExpanded = expandedOpenTodoId === todo._id;
-                const showHelperText = pendingCompleteId === todo._id
-                  || savingTodoId === todo._id
-                  || failedTodoId === todo._id
+                const itemSavingAction = savingTodoActionsById[todo._id]
+                  || (savingTodoId === todo._id ? (savingTodoAction || 'save') : '');
+                const isSavingTodo = Boolean(itemSavingAction);
+                const itemFailedMessage = failedTodosById[todo._id]
+                  || (failedTodoId === todo._id ? failedTodoMessage : '');
+                const isFailedTodo = Boolean(itemFailedMessage);
+                const showHelperText = isSavingTodo
+                  || isFailedTodo
                   || editingTodoId === todo._id
                   || (!isMobile && !isCompactDesktop);
                 const syncState = todo._shoppingOperationId
@@ -338,11 +343,9 @@ export default function ShoppingListItemsPanel({
                     className={`border bg-white shadow-sm transition ${
                       isCompactDesktop ? 'rounded-[18px] px-3.5 py-3' : 'rounded-[22px] px-4 py-4'
                     } ${
-                      pendingCompleteId === todo._id
-                        ? 'border-emerald-200 bg-emerald-50/80'
-                        : savingTodoId === todo._id
-                          ? 'border-emerald-200 bg-emerald-50/70'
-                          : 'border-slate-200'
+                      isSavingTodo
+                        ? 'border-emerald-200 bg-emerald-50/70'
+                        : 'border-slate-200'
                     }`}
                   >
                     <div className={`flex gap-3 ${isCompactDesktop ? 'items-center' : 'items-start sm:items-center'}`}>
@@ -350,22 +353,16 @@ export default function ShoppingListItemsPanel({
                         <button
                           type="button"
                           onClick={() => handleToggleTodo(todo)}
-                          disabled={savingTodoId === todo._id || editingTodoId === todo._id || Boolean(todo._shoppingReadOnly)}
-                          aria-label={pendingCompleteId === todo._id
-                            ? `Keep ${todo.title} on the list`
-                            : `Mark ${todo.title} as bought`}
+                          disabled={isSavingTodo || editingTodoId === todo._id || Boolean(todo._shoppingReadOnly)}
+                          aria-label={`Mark ${todo.title} as bought`}
                           className={`inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pm-accent)] focus-visible:ring-offset-2 disabled:cursor-not-allowed ${
-                            pendingCompleteId === todo._id
-                              ? 'border-emerald-300 bg-white text-emerald-700'
-                              : savingTodoId === todo._id
-                                ? 'border-emerald-300 bg-white text-emerald-600'
-                                : 'border-slate-200 bg-white text-slate-400'
+                            isSavingTodo
+                              ? 'border-emerald-300 bg-white text-emerald-600'
+                              : 'border-slate-200 bg-white text-slate-400'
                           }`}
                         >
-                          {savingTodoId === todo._id ? (
+                          {isSavingTodo ? (
                             <LoaderIcon className="h-4 w-4 animate-spin" />
-                          ) : pendingCompleteId === todo._id ? (
-                            <span className="text-sm font-bold">{pendingCompleteSeconds}</span>
                           ) : (
                             <CheckIcon className="h-4 w-4" />
                           )}
@@ -374,22 +371,18 @@ export default function ShoppingListItemsPanel({
                         <button
                           type="button"
                           onClick={() => handleToggleTodo(todo)}
-                          disabled={savingTodoId === todo._id}
+                          disabled={isSavingTodo}
                           className={`inline-flex shrink-0 items-center justify-center rounded-full border transition ${
                             isCompactDesktop ? 'h-9 w-9' : 'h-11 w-11'
                           } ${
-                            pendingCompleteId === todo._id
-                              ? 'border-[var(--pm-accent)] bg-white text-[var(--pm-accent)]'
-                              : savingTodoId === todo._id
-                                ? 'border-emerald-300 bg-white text-emerald-600'
-                                : 'border-slate-200 bg-white text-slate-400 hover:border-emerald-300 hover:text-emerald-600'
+                            isSavingTodo
+                              ? 'border-emerald-300 bg-white text-emerald-600'
+                              : 'border-slate-200 bg-white text-slate-400 hover:border-emerald-300 hover:text-emerald-600'
                           }`}
                           aria-label={`Mark ${todo.title} as bought`}
                         >
-                          {savingTodoId === todo._id ? (
+                          {isSavingTodo ? (
                             <LoaderIcon className="h-4 w-4 animate-spin" />
-                          ) : pendingCompleteId === todo._id ? (
-                            <span className="text-sm font-bold">{pendingCompleteSeconds}</span>
                           ) : (
                             <CheckIcon className="h-4 w-4" />
                           )}
@@ -431,7 +424,7 @@ export default function ShoppingListItemsPanel({
                             )}
                           </div>
                           <div className="flex shrink-0 flex-col items-end gap-1">
-                            {savingTodoId === todo._id ? (
+                            {isSavingTodo ? (
                               <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-700 shadow-sm">
                                 Saving...
                               </span>
@@ -451,24 +444,20 @@ export default function ShoppingListItemsPanel({
                         </div>
                         {showHelperText ? (
                           <p className={`mt-1 text-xs ${
-                            pendingCompleteId === todo._id
+                            isSavingTodo
                               ? 'text-emerald-700'
-                              : savingTodoId === todo._id
-                                ? 'text-emerald-700'
-                                : 'text-slate-400'
+                              : 'text-slate-400'
                           }`}>
-                            {savingTodoId === todo._id
-                              ? (savingTodoAction === 'complete' ? `Saving ${todo.title} as bought...` : savingTodoAction === 'edit' ? `Saving ${todo.title}...` : 'Saving...')
-                              : pendingCompleteId === todo._id
-                                ? `Moving to bought in ${pendingCompleteSeconds}s. Tap again to keep it here.`
-                                : editingTodoId === todo._id
-                                  ? 'Update the grocery name, then save it.'
-                                  : (isMobile ? 'Tap Bought to move it off the live list.' : 'Tap the check to mark this item as bought.')}
+                            {isSavingTodo
+                              ? (itemSavingAction === 'complete' ? `Saving ${todo.title} as bought...` : itemSavingAction === 'edit' ? `Saving ${todo.title}...` : 'Saving...')
+                              : editingTodoId === todo._id
+                                ? 'Update the grocery name, then save it.'
+                                : (isMobile ? 'Tap Bought to move it off the live list.' : 'Tap the check to mark this item as bought.')}
                           </p>
                         ) : null}
-                        {failedTodoId === todo._id ? (
+                        {isFailedTodo ? (
                           <div className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-3">
-                            <p className="text-xs font-medium text-rose-700">{failedTodoMessage}</p>
+                            <p className="text-xs font-medium text-rose-700">{itemFailedMessage}</p>
                             <button
                               type="button"
                               onClick={() => (queuedTodoIds.has(todo._id) || isOfflineTempId(todo._id)
@@ -487,7 +476,7 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditingTodo(todo)}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center gap-2 rounded-full border border-[var(--pm-accent)] bg-[var(--pm-accent-tint)] px-3.5 text-sm font-semibold text-[var(--pm-accent-strong)] transition hover:bg-white"
                                 >
                                   Save
@@ -495,7 +484,7 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={handleCancelEditingTodo}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                 >
                                   Cancel
@@ -506,20 +495,16 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={() => handleToggleTodo(todo)}
-                                  disabled={savingTodoId === todo._id}
-                                  className={`inline-flex min-h-10 items-center gap-2 rounded-full border px-3.5 text-sm font-semibold transition ${
-                                    pendingCompleteId === todo._id
-                                      ? 'border-emerald-300 bg-white text-emerald-700'
-                                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                  }`}
+                                  disabled={isSavingTodo || Boolean(todo._shoppingReadOnly)}
+                                  className="inline-flex min-h-10 items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
                                 >
                                   <CheckIcon className="h-4 w-4" />
-                                  {pendingCompleteId === todo._id ? `Undo ${pendingCompleteSeconds}s` : 'Bought'}
+                                  Bought
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedOpenTodoId((previous) => (previous === todo._id ? '' : todo._id))}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                 >
                                   {isExpanded ? 'Less' : 'More'}
@@ -529,7 +514,7 @@ export default function ShoppingListItemsPanel({
                                     <button
                                       type="button"
                                       onClick={() => handleStartEditingTodo(todo)}
-                                      disabled={savingTodoId === todo._id}
+                                      disabled={isSavingTodo}
                                       className="inline-flex min-h-10 items-center rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                     >
                                       Edit
@@ -537,7 +522,7 @@ export default function ShoppingListItemsPanel({
                                     <button
                                       type="button"
                                       onClick={() => deleteTodo(todo._id)}
-                                      disabled={savingTodoId === todo._id}
+                                      disabled={isSavingTodo}
                                       className="inline-flex min-h-10 items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100"
                                     >
                                       <TrashIcon className="h-4 w-4" />
@@ -557,7 +542,7 @@ export default function ShoppingListItemsPanel({
                               <button
                                 type="button"
                                 onClick={() => void handleSaveEditingTodo(todo)}
-                                disabled={savingTodoId === todo._id}
+                                disabled={isSavingTodo}
                                 className="inline-flex items-center rounded-full border border-[var(--pm-accent)] bg-[var(--pm-accent-tint)] px-3 py-2 text-xs font-semibold text-[var(--pm-accent-strong)] transition hover:bg-white"
                               >
                                 Save
@@ -565,7 +550,7 @@ export default function ShoppingListItemsPanel({
                               <button
                                 type="button"
                                 onClick={handleCancelEditingTodo}
-                                disabled={savingTodoId === todo._id}
+                                disabled={isSavingTodo}
                                 className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                               >
                                 Cancel
@@ -575,7 +560,7 @@ export default function ShoppingListItemsPanel({
                             <button
                               type="button"
                               onClick={() => handleStartEditingTodo(todo)}
-                              disabled={savingTodoId === todo._id}
+                              disabled={isSavingTodo}
                               className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                             >
                               Edit
@@ -584,7 +569,7 @@ export default function ShoppingListItemsPanel({
                           <button
                             type="button"
                             onClick={() => deleteTodo(todo._id)}
-                            disabled={savingTodoId === todo._id}
+                            disabled={isSavingTodo}
                             className={`inline-flex shrink-0 items-center justify-center rounded-full border border-transparent text-slate-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 ${
                               isCompactDesktop ? 'h-9 w-9' : 'h-11 w-11'
                             }`}
@@ -635,8 +620,14 @@ export default function ShoppingListItemsPanel({
               {completedTodoGroups.length > 0 && (!shouldCollapseBought || showBought) ? completedTodoGroups.map((group) => {
                 const todo = group.primaryTodo;
                 const isExpanded = expandedBoughtGroupId === group.key;
-                const showHelperText = savingTodoId === todo._id
-                  || failedTodoId === todo._id
+                const itemSavingAction = savingTodoActionsById[todo._id]
+                  || (savingTodoId === todo._id ? (savingTodoAction || 'save') : '');
+                const isSavingTodo = Boolean(itemSavingAction);
+                const itemFailedMessage = failedTodosById[todo._id]
+                  || (failedTodoId === todo._id ? failedTodoMessage : '');
+                const isFailedTodo = Boolean(itemFailedMessage);
+                const showHelperText = isSavingTodo
+                  || isFailedTodo
                   || editingTodoId === todo._id
                   || (!isMobile && !isCompactDesktop);
                 const syncState = queuedTodoIds.has(todo._id) || isOfflineTempId(todo._id)
@@ -650,19 +641,19 @@ export default function ShoppingListItemsPanel({
                     <div className={`flex gap-3 ${isCompactDesktop ? 'items-center' : 'items-start sm:items-center'}`}>
                       {isMobile ? (
                         <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-600" aria-hidden="true">
-                          {savingTodoId === todo._id ? <LoaderIcon className="h-4 w-4 animate-spin" /> : <CheckIcon className="h-4 w-4" />}
+                          {isSavingTodo ? <LoaderIcon className="h-4 w-4 animate-spin" /> : <CheckIcon className="h-4 w-4" />}
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => handleToggleTodo(todo)}
-                          disabled={savingTodoId === todo._id}
+                          disabled={isSavingTodo}
                           className={`inline-flex shrink-0 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-600 transition hover:bg-emerald-100 ${
                             isCompactDesktop ? 'h-9 w-9' : 'h-11 w-11'
                           }`}
                           aria-label={`Move ${todo.title} back to open`}
                         >
-                          {savingTodoId === todo._id ? <LoaderIcon className="h-4 w-4 animate-spin" /> : <CheckIcon className="h-4 w-4" />}
+                          {isSavingTodo ? <LoaderIcon className="h-4 w-4 animate-spin" /> : <CheckIcon className="h-4 w-4" />}
                         </button>
                       )}
                       <div className="min-w-0 flex-1">
@@ -723,9 +714,9 @@ export default function ShoppingListItemsPanel({
                           </div>
                         </div>
                         {showHelperText ? (
-                          <p className={`mt-1 text-xs ${savingTodoId === todo._id ? 'text-emerald-700' : 'text-slate-400'}`}>
-                            {savingTodoId === todo._id
-                              ? (savingTodoAction === 'reopen' ? `Saving ${todo.title}...` : savingTodoAction === 'edit' ? `Saving ${todo.title}...` : 'Saving...')
+                          <p className={`mt-1 text-xs ${isSavingTodo ? 'text-emerald-700' : 'text-slate-400'}`}>
+                            {isSavingTodo
+                              ? (itemSavingAction === 'reopen' ? `Saving ${todo.title}...` : itemSavingAction === 'edit' ? `Saving ${todo.title}...` : 'Saving...')
                               : editingTodoId === todo._id
                                 ? 'Update the grocery name, then save it.'
                                 : (isMobile
@@ -735,9 +726,9 @@ export default function ShoppingListItemsPanel({
                                     : 'Use Add again to bring this back, or Undo if it was marked bought by mistake.'))}
                           </p>
                         ) : null}
-                        {failedTodoId === todo._id ? (
+                        {isFailedTodo ? (
                           <div className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-3">
-                            <p className="text-xs font-medium text-rose-700">{failedTodoMessage}</p>
+                            <p className="text-xs font-medium text-rose-700">{itemFailedMessage}</p>
                             <button
                               type="button"
                               onClick={() => (queuedTodoIds.has(todo._id) || isOfflineTempId(todo._id)
@@ -756,7 +747,7 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditingTodo(todo)}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center rounded-full border border-[var(--pm-accent)] bg-[var(--pm-accent-tint)] px-3.5 text-sm font-semibold text-[var(--pm-accent-strong)] transition hover:bg-white"
                                 >
                                   Save
@@ -764,7 +755,7 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={handleCancelEditingTodo}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                 >
                                   Cancel
@@ -775,7 +766,7 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={() => void onAddAgain(todo)}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center rounded-full border border-[var(--pm-accent)]/20 bg-[var(--pm-accent-soft)] px-3.5 text-sm font-semibold text-[var(--pm-accent-strong)] transition hover:bg-white"
                                 >
                                   Add back
@@ -783,7 +774,7 @@ export default function ShoppingListItemsPanel({
                                 <button
                                   type="button"
                                   onClick={() => setExpandedBoughtGroupId((previous) => (previous === group.key ? '' : group.key))}
-                                  disabled={savingTodoId === todo._id}
+                                  disabled={isSavingTodo}
                                   className="inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                 >
                                   {isExpanded ? 'Less' : 'More'}
@@ -793,7 +784,7 @@ export default function ShoppingListItemsPanel({
                                     <button
                                       type="button"
                                       onClick={() => handleToggleTodo(todo)}
-                                      disabled={savingTodoId === todo._id}
+                                      disabled={isSavingTodo}
                                       className="inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                     >
                                       <CheckIcon className="h-4 w-4" />
@@ -802,7 +793,7 @@ export default function ShoppingListItemsPanel({
                                     <button
                                       type="button"
                                       onClick={() => handleStartEditingTodo(todo)}
-                                      disabled={savingTodoId === todo._id}
+                                      disabled={isSavingTodo}
                                       className="inline-flex min-h-10 items-center rounded-full border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                                     >
                                       Edit
@@ -810,7 +801,7 @@ export default function ShoppingListItemsPanel({
                                     <button
                                       type="button"
                                       onClick={() => deleteTodo(todo._id)}
-                                      disabled={savingTodoId === todo._id}
+                                      disabled={isSavingTodo}
                                       className="inline-flex min-h-10 items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100"
                                     >
                                       <TrashIcon className="h-4 w-4" />
@@ -830,7 +821,7 @@ export default function ShoppingListItemsPanel({
                               <button
                                 type="button"
                                 onClick={() => void handleSaveEditingTodo(todo)}
-                                disabled={savingTodoId === todo._id}
+                                disabled={isSavingTodo}
                                 className="inline-flex items-center rounded-full border border-[var(--pm-accent)] bg-[var(--pm-accent-tint)] px-3 py-2 text-xs font-semibold text-[var(--pm-accent-strong)] transition hover:bg-white"
                               >
                                 Save
@@ -838,7 +829,7 @@ export default function ShoppingListItemsPanel({
                               <button
                                 type="button"
                                 onClick={handleCancelEditingTodo}
-                                disabled={savingTodoId === todo._id}
+                                disabled={isSavingTodo}
                                 className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                               >
                                 Cancel
@@ -849,7 +840,7 @@ export default function ShoppingListItemsPanel({
                               <button
                                 type="button"
                                 onClick={() => void onAddAgain(todo)}
-                                disabled={savingTodoId === todo._id}
+                                disabled={isSavingTodo}
                                 className="inline-flex items-center rounded-full border border-[var(--pm-accent)]/20 bg-[var(--pm-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--pm-accent-strong)] transition hover:bg-white"
                               >
                                 Add back
@@ -857,7 +848,7 @@ export default function ShoppingListItemsPanel({
                               <button
                                 type="button"
                                 onClick={() => handleStartEditingTodo(todo)}
-                                disabled={savingTodoId === todo._id}
+                                disabled={isSavingTodo}
                                 className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                               >
                                 Edit
@@ -867,7 +858,7 @@ export default function ShoppingListItemsPanel({
                           <button
                             type="button"
                             onClick={() => deleteTodo(todo._id)}
-                            disabled={savingTodoId === todo._id}
+                            disabled={isSavingTodo}
                             className={`inline-flex shrink-0 items-center justify-center rounded-full border border-transparent text-slate-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 ${
                               isCompactDesktop ? 'h-9 w-9' : 'h-11 w-11'
                             }`}
