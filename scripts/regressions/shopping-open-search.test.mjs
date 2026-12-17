@@ -81,13 +81,13 @@ async function renderItemsPanel(overrides = {}) {
     offlineQueue: [{ kind: 'create', targetId: 'offline-bread' }],
     openTodos,
     onAddAgain: () => {},
-    pendingCompleteId: '',
-    pendingCompleteSeconds: 1,
     queuedTodoIds: new Set(['offline-bread']),
     retryShoppingSync: () => {},
     retryTodoAction: () => {},
     savingTodoAction: '',
+    savingTodoActionsById: {},
     savingTodoId: '',
+    failedTodosById: {},
     selectedProjectId: 'project-1',
     setDesktopCompact: () => {},
     setEditingTitle: () => {},
@@ -205,14 +205,12 @@ test('open grocery search filters case-insensitively, preserves order/sync/Bough
   }
 });
 
-test('mobile check-off and Undo keep working while open groceries are filtered', async () => {
+test('mobile check-off and bought Undo work immediately while open groceries are filtered', async () => {
   const f = await renderItemsPanel({
     isMobile: true,
     isCompactDesktop: false,
     shouldCollapseBought: true,
     showBought: true,
-    pendingCompleteId: 'todo-oat-milk',
-    pendingCompleteSeconds: 1,
   });
   try {
     const searchInput = f.root.root.findAllByType('input').find((node) => node.props.type === 'search');
@@ -220,12 +218,29 @@ test('mobile check-off and Undo keep working while open groceries are filtered',
       searchInput.props.onChange({ target: { value: 'oat' } });
     });
 
-    const undoChip = f.root.root.findAllByType('button').find((node) => textContent(node).includes('Undo 1s'));
-    assert.ok(undoChip, 'Mobile pending Undo button should remain clickable when filtered');
+    const boughtButton = f.root.root.findAllByType('button').find((node) => textContent(node).trim() === 'Bought');
+    assert.ok(boughtButton, 'Mobile Bought button should be immediately available when filtered');
+    assert.equal(
+      f.root.root.findAllByType('button').some((node) => textContent(node).includes('Undo 1s')),
+      false,
+      'Inline 1s countdown button should no longer exist',
+    );
     await act(async () => {
-      undoChip.props.onClick();
+      boughtButton.props.onClick();
     });
     assert.equal(f.toggled.at(-1)?._id, 'todo-oat-milk');
+
+    const moreBoughtButton = f.root.root.findAllByType('button').filter((node) => textContent(node).trim() === 'More').at(-1);
+    assert.ok(moreBoughtButton, 'Bought item More toggle should remain accessible');
+    await act(async () => {
+      moreBoughtButton.props.onClick();
+    });
+    const undoBoughtButton = f.root.root.findAllByType('button').find((node) => textContent(node).trim() === 'Undo');
+    assert.ok(undoBoughtButton, 'Bought item Undo button should still reopen the bought item');
+    await act(async () => {
+      undoBoughtButton.props.onClick();
+    });
+    assert.equal(f.toggled.at(-1)?._id, 'todo-eggs');
   } finally {
     await f.close();
   }

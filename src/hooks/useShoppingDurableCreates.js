@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { createShoppingCreateJournal } from '../utils/shoppingCreateJournal';
 import { createShoppingSessionTransport } from '../utils/shoppingSessionTransport';
+import { shoppingCreateProgress } from '../utils/shoppingCreateOperation';
 import { createShoppingCreateWorkspace, projectShoppingCreates, shoppingCreateErrorMessage, shoppingCreatePendingState } from '../utils/shoppingCreateWorkspace';
 import { applyShoppingQueueToTodos, loadShoppingOfflineState, sortTodos } from '../utils/shoppingListViewState';
 import { mapManualTodoRow } from './projectData/manualTodoUtils';
@@ -77,6 +78,15 @@ export function useShoppingDurableCreates({ currentUserId, isOnline, enabled, se
     && live.current.currentUserId === currentUserId, [workspace, currentUserId]);
   const todos = useMemo(() => sortTodos(projectShoppingCreates({ todos: baseTodos, records,
     projectId: selectedProjectId, refreshed: snapshot.refreshed })), [baseTodos, records, selectedProjectId, snapshot.refreshed]);
+  const resolvedRowIdsByOperationId = useMemo(() => {
+    const map = new Map();
+    for (const record of records) {
+      if (record.projectId !== selectedProjectId || !record.operationId) continue;
+      const rowId = shoppingCreateProgress(record).contribution?.row_id;
+      if (rowId) map.set(record.operationId, rowId);
+    }
+    return map;
+  }, [records, selectedProjectId]);
   const retry = useCallback(async () => {
     if (!isCurrent()) return;
     setError('');
@@ -112,7 +122,7 @@ export function useShoppingDurableCreates({ currentUserId, isOnline, enabled, se
   const pending = shoppingCreatePendingState({ records,
     batches: ownsSnapshot ? snapshot.batches || [] : [], errors: ownsSnapshot ? snapshot.errors : new Map(), projectId: selectedProjectId });
   const showErrors = enabled || records.length || pending.pendingCount || pending.errors.size;
-  return { enabled, ready, todos, sessionKey: workspace, ...pending,
+  return { enabled, ready, todos, resolvedRowIdsByOperationId, sessionKey: workspace, ...pending,
     add, edit, retry, refresh,
     busy: ownsSnapshot && snapshot.busy, error: showErrors ? error : '' };
 }
