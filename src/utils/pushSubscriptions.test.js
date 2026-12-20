@@ -417,3 +417,59 @@ test('createShoppingListNotifyHandler supports habit-reminder test alerts target
   assert.equal(sentPayloads[0].data.url, '/habits');
   assert.equal(sentPayloads[0].title, 'Habit reminder test');
 });
+
+test('createShoppingListNotifyHandler supports task-reminder test alerts targeting /?shortcut=tasks', async () => {
+  const sentPayloads = [];
+  const handler = createShoppingListNotifyHandler({
+    supabase: {
+      from() {
+        return {
+          select() { return this; },
+          eq() { return this; },
+          then(resolve, reject) {
+            return Promise.resolve({
+              data: [
+                {
+                  endpoint: 'https://fcm.googleapis.com/fcm/send/task-123',
+                  subscription: buildValidSubscription(),
+                },
+              ],
+              error: null,
+            }).then(resolve, reject);
+          },
+        };
+      },
+    },
+    applyCors: () => {},
+    requireUser: async () => ({ id: 'user-1', email: 'u@example.com' }),
+    rateLimit: async () => ({ ok: true }),
+    isPushConfigured: () => true,
+    sendPush: async ({ payload }) => {
+      sentPayloads.push(payload);
+      return {};
+    },
+    deactivatePush: async () => {},
+  });
+
+  const taskRes = createMockRes();
+  await handler(
+    {
+      method: 'POST',
+      headers: {},
+      body: {
+        test: true,
+        kind: 'task-reminder',
+        endpoint: 'https://fcm.googleapis.com/fcm/send/task-123',
+      },
+    },
+    taskRes,
+  );
+
+  assert.equal(taskRes.statusCode, 200);
+  assert.equal(taskRes.body.ok, true);
+  assert.equal(taskRes.body.message, 'Test task reminder sent to this device.');
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(sentPayloads[0].data.kind, 'task-reminder');
+  assert.equal(sentPayloads[0].data.url, '/?shortcut=tasks');
+  assert.equal(sentPayloads[0].title, 'Task reminder test');
+});

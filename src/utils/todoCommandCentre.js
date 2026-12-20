@@ -1,10 +1,12 @@
 import { plannedDayForTask, validCalendarDay } from './todoEisenhower.js';
+import { hasActiveTaskReminder } from './taskReminders.js';
 
 export const TODO_FOCUS_VIEWS = Object.freeze({
   today: 'today',
   tomorrow: 'tomorrow',
   mine: 'mine',
   nextSevenDays: 'next-seven-days',
+  reminders: 'reminders',
   all: 'all',
 });
 
@@ -58,6 +60,10 @@ export const matchesTodoFocusView = (item = {}, focusView = TODO_FOCUS_VIEWS.all
   const normalizedView = normalizeTodoFocusView(focusView);
   if (normalizedView === TODO_FOCUS_VIEWS.all) return true;
 
+  if (normalizedView === TODO_FOCUS_VIEWS.reminders) {
+    return hasActiveTaskReminder(item);
+  }
+
   if (normalizedView === TODO_FOCUS_VIEWS.mine) {
     return isTodoAssignedToCurrentUser(item, { currentUserId, currentUserName });
   }
@@ -89,6 +95,7 @@ export const getTodoFocusCounts = (items = [], options = {}) => ({
   [TODO_FOCUS_VIEWS.tomorrow]: items.filter((item) => matchesTodoFocusView(item, TODO_FOCUS_VIEWS.tomorrow, options)).length,
   [TODO_FOCUS_VIEWS.mine]: items.filter((item) => matchesTodoFocusView(item, TODO_FOCUS_VIEWS.mine, options)).length,
   [TODO_FOCUS_VIEWS.nextSevenDays]: items.filter((item) => matchesTodoFocusView(item, TODO_FOCUS_VIEWS.nextSevenDays, options)).length,
+  [TODO_FOCUS_VIEWS.reminders]: items.filter((item) => matchesTodoFocusView(item, TODO_FOCUS_VIEWS.reminders, options)).length,
   [TODO_FOCUS_VIEWS.all]: items.length,
 });
 

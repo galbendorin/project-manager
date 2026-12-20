@@ -56,8 +56,24 @@ test('focus counts provide predictable preset badges', () => {
     tomorrow: 0,
     mine: 2,
     'next-seven-days': 2,
+    reminders: 0,
     all: 4,
   });
+});
+
+test('reminders focus includes only open tasks with remindAt set', () => {
+  assert.equal(normalizeTodoFocusView('reminders'), TODO_FOCUS_VIEWS.reminders);
+  assert.equal(matchesTodoFocusView({ remindAt: '2026-12-20T15:00:00Z', status: 'Open' }, TODO_FOCUS_VIEWS.reminders), true);
+  assert.equal(matchesTodoFocusView({ remindAt: '2026-12-20T15:00:00Z', status: 'Done' }, TODO_FOCUS_VIEWS.reminders), false);
+  assert.equal(matchesTodoFocusView({ status: 'Open' }, TODO_FOCUS_VIEWS.reminders), false);
+  assert.equal(
+    getTodoFocusCounts([
+      { remindAt: '2026-12-20T15:00:00Z', status: 'Open' },
+      { remindAt: '2026-12-20T16:00:00Z', status: 'Done' },
+      { status: 'Open' },
+    ]).reminders,
+    1,
+  );
 });
 
 test('tomorrow includes due tasks and personal selections without pulling in the overdue backlog', () => {

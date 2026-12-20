@@ -179,7 +179,9 @@ const sendServerPushTestAlert = async ({
 
   const requestBody = kind === 'habit-reminder'
     ? { test: true, endpoint, kind: 'habit-reminder' }
-    : { test: true, endpoint };
+    : kind === 'task-reminder'
+      ? { test: true, endpoint, kind: 'task-reminder' }
+      : { test: true, endpoint };
 
   try {
     const response = await fetch(SHOPPING_NOTIFY_ENDPOINT, {
@@ -218,6 +220,16 @@ export const sendHabitReminderTestAlert = () => sendServerPushTestAlert({
   missingSubscriptionMessage: 'No alert subscription was found on this device. Enable phone alerts, then try the test again.',
   signInMessage: 'Sign in again before sending a test reminder.',
   successFallback: 'Test habit reminder sent to this device.',
+  failureFallback: 'Unable to send a test reminder right now.',
+});
+
+export const sendTaskReminderTestAlert = () => sendServerPushTestAlert({
+  kind: 'task-reminder',
+  unsupportedMessage: 'This browser does not support background reminders.',
+  unenabledMessage: 'Enable phone alerts first, then send a test reminder.',
+  missingSubscriptionMessage: 'No alert subscription was found on this device. Enable phone alerts, then try the test again.',
+  signInMessage: 'Sign in again before sending a test reminder.',
+  successFallback: 'Test task reminder sent to this device.',
   failureFallback: 'Unable to send a test reminder right now.',
 });
 

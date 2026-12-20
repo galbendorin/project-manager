@@ -549,3 +549,35 @@ test('shopping-list push notifications continue posting shopping sync messages a
   assert.equal(worker.postedMessages.length, 2);
   assert.equal(worker.postedMessages[1].type, 'shopping-list-open');
 });
+
+test('task-reminder push notifications default to /?shortcut=tasks and post task-reminder-open on click', async () => {
+  const navigations = [];
+  let focusCalls = 0;
+  const worker = createWorker({
+    windows: [{
+      url: `${origin}/shopping`,
+      focus: async () => { focusCalls += 1; },
+      navigate: async (target) => { navigations.push(target); },
+    }],
+  });
+
+  await worker.push({
+    title: 'Task reminder',
+    body: 'Call supplier',
+    data: { kind: 'task-reminder', todoId: 'todo-42' },
+  });
+
+  assert.equal(worker.notifications.length, 1);
+  assert.equal(worker.notifications[0].options.data.url, '/?shortcut=tasks');
+  assert.equal(worker.postedMessages.length, 0);
+
+  await worker.notificationClick({
+    data: { kind: 'task-reminder', todoId: 'todo-42', url: '/?shortcut=tasks&todoId=todo-42' },
+  });
+  assert.equal(focusCalls, 1);
+  assert.deepEqual(navigations, [`${origin}/?shortcut=tasks&todoId=todo-42`]);
+  assert.equal(worker.postedMessages.length, 1);
+  assert.equal(worker.postedMessages[0].type, 'task-reminder-open');
+  assert.equal(worker.postedMessages[0].todoId, 'todo-42');
+  assert.equal(worker.postedMessages[0].url, '/?shortcut=tasks&todoId=todo-42');
+});

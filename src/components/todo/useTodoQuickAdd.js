@@ -19,6 +19,7 @@ import {
 } from '../../utils/todoCommandCentre';
 import { buildTodoCardKey } from '../../hooks/useTodoKanbanBoard';
 import { dueHint, isMatrixCreation } from './todoViewHelpers';
+import { getBrowserTimeZone } from '../../utils/taskReminders';
 
 export function useTodoQuickAdd({
   activeFilterCount,
@@ -118,7 +119,17 @@ export function useTodoQuickAdd({
     if (!record) {
       record = { id: crypto.randomUUID(), draft, title, rawTitle, draftVersion, uiScope, operation, bucketKey,
         confirmedMode: isMatrixCreation(bucketKey) || typeof navigator === 'undefined' || navigator.onLine,
-        payload: { title, projectId: destinationProjectId, dueDate: draft.dueDate || '', recurrence: draft.repeat === 'none' ? null : { type: draft.repeat, interval: 1 }, kanbanPosition: appendPosition } };
+        payload: {
+          title,
+          projectId: destinationProjectId,
+          dueDate: draft.dueDate || '',
+          recurrence: draft.repeat === 'none' ? null : { type: draft.repeat, interval: 1 },
+          kanbanPosition: appendPosition,
+          ...(draft.remindAt ? {
+            remindAt: draft.remindAt,
+            reminderTimezone: draft.reminderTimezone || getBrowserTimeZone(),
+          } : {}),
+        } };
       records.records.set(bucketKey, record);
     }
     try {

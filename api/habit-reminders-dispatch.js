@@ -6,6 +6,7 @@ import {
   isWebPushConfigured,
   sendWebPushNotification,
 } from './_webPush.js';
+import { createTaskRemindersDispatcher } from './_taskRemindersDispatch.js';
 import { evaluateHabitReminderSchedule } from '../src/utils/habitTracker.js';
 
 const PERMANENT_PUSH_FAILURE_CODES = new Set([404, 410]);
@@ -375,13 +376,17 @@ export const createHabitRemindersDispatcher = ({
 };
 
 const dispatchHabitReminders = createHabitRemindersDispatcher();
+const dispatchTaskReminders = createTaskRemindersDispatcher();
 
 export const POST = handleSchedule(async (metadata) => {
-  const startedAt = performance.now();
   const scheduleName = metadata?.name || 'habit-reminders-dispatch';
+  const executionId = metadata?.executionId || '';
+  let firstError = null;
+
+  const habitStartedAt = performance.now();
   try {
     const result = await dispatchHabitReminders();
-    const durationMs = performance.now() - startedAt;
+    const durationMs = performance.now() - habitStartedAt;
     const outcome = result?.ok ? 'success' : 'skipped';
 
     logServerInfo({
@@ -391,14 +396,14 @@ export const POST = handleSchedule(async (metadata) => {
       status: 200,
       meta: {
         schedule: scheduleName,
-        executionId: metadata?.executionId || '',
+        executionId,
         ...result,
       },
     });
     recordServerMetric('habit_reminders.dispatch', 1, { outcome, skipped: result?.skipped || 'none' });
     recordServerMetric('habit_reminders.dispatch.duration_ms', Math.round(durationMs), { outcome });
   } catch (error) {
-    const durationMs = performance.now() - startedAt;
+    const durationMs = performance.now() - habitStartedAt;
     logServerError({
       event: 'habit_reminders.dispatch_failed',
       route: '/api/habit-reminders-dispatch',
@@ -407,11 +412,52 @@ export const POST = handleSchedule(async (metadata) => {
       error,
       meta: {
         schedule: scheduleName,
-        executionId: metadata?.executionId || '',
+        executionId,
       },
     });
     recordServerMetric('habit_reminders.dispatch', 1, { outcome: 'error' });
     recordServerMetric('habit_reminders.dispatch.duration_ms', Math.round(durationMs), { outcome: 'error' });
-    throw error;
+    firstError = firstError || error;
+  }
+
+  const taskStartedAt = performance.now();
+  try {
+    const result = await dispatchTaskReminders();
+    const durationMs = performance.now() - taskStartedAt;
+    const outcome = result?.ok ? 'success' : 'skipped';
+
+    logServerInfo({
+      event: 'task_reminders.dispatch_completed',
+      route: '/api/habit-reminders-dispatch',
+      durationMs,
+      status: 200,
+      meta: {
+        schedule: scheduleName,
+        executionId,
+        ...result,
+      },
+    });
+    recordServerMetric('task_reminders.dispatch', 1, { outcome, skipped: result?.skipped || 'none' });
+    recordServerMetric('task_reminders.dispatch.duration_ms', Math.round(durationMs), { outcome });
+  } catch (error) {
+    const durationMs = performance.now() - taskStartedAt;
+    logServerError({
+      event: 'task_reminders.dispatch_failed',
+      route: '/api/habit-reminders-dispatch',
+      durationMs,
+      status: 500,
+      error,
+      meta: {
+        schedule: scheduleName,
+        executionId,
+      },
+    });
+    recordServerMetric('task_reminders.dispatch', 1, { outcome: 'error' });
+    recordServerMetric('task_reminders.dispatch.duration_ms', Math.round(durationMs), { outcome: 'error' });
+    firstError = firstError || error;
+  }
+
+  if (firstError) {
+    throw firstError;
   }
 });

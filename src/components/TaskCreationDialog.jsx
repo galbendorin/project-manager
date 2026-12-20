@@ -10,7 +10,7 @@ export default function TaskCreationDialog({ title, setTitle, draft, onChange, t
     const origin = document.activeElement;
     titleRef.current?.focus();
     const keydown = event => {
-      if (event.key === 'Escape' && !event.target?.matches?.('select,input[type="date"]')) { event.preventDefault(); closeRef.current(); }
+      if (event.key === 'Escape' && !event.target?.matches?.('select,input[type="date"],input[type="time"]')) { event.preventDefault(); closeRef.current(); }
       if (event.key !== 'Tab') return;
       const controls = [...windowRef.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')];
       const first = controls[0], last = controls[controls.length - 1];

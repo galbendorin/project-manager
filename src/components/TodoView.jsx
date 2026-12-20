@@ -47,6 +47,7 @@ import { useTodoMutations } from './todo/useTodoMutations';
 import { useTodoCompletionWorkflow } from './todo/useTodoCompletionWorkflow';
 import { useTodoQuickAdd } from './todo/useTodoQuickAdd';
 import { useTodoReorder } from './todo/useTodoReorder';
+import { useTaskReminderPushAlerts } from '../hooks/useTaskReminderPushAlerts';
 import { renderTodoCreationControls, renderTodoQuadrantCreation } from './todo/TodoCreationControls';
 import { TodoStatusBanners } from './todo/TodoStatusBanners';
 
@@ -101,6 +102,7 @@ const TodoView = ({
   const initialMatrixMemory = useRef(readLocalJson(matrixMemoryKey,{}));
   const [focusView, setFocusView] = useState(() => readLocalJson(TODO_VIEW_MODE_KEY,{})?.mode==='matrix'
     ? normalizeTodoFocusView(initialMatrixMemory.current.matrixFocus || TODO_FOCUS_VIEWS.today) : initialCommandState.focusView);
+  const reminderAlerts = useTaskReminderPushAlerts({ enabled: !isExternalView, userId: currentUserId });
   const today = useLocalCalendarDay();
   const [calendarSelection, setCalendarSelection] = useState({ owner: currentUserId, day: today });
   const calendarDay = calendarSelection.owner === currentUserId ? calendarSelection.day : today;
@@ -892,6 +894,7 @@ const TodoView = ({
           setSourceFilter={setSourceFilter}
           viewMode={viewMode}
           calendarAvailable={!isExternalView}
+          reminderAlerts={!isExternalView ? reminderAlerts : null}
           visibleOpenTodos={viewMode === 'calendar' ? calendarOpenTodos : visibleOpenTodos}
         />
 
@@ -1060,6 +1063,7 @@ const TodoView = ({
           onRenameChecklist={renameChecklist}
           onRenameChecklistItem={renameChecklistItem}
           onToggleChecklistItem={toggleChecklistItem}
+          reminderAlerts={!isExternalView ? reminderAlerts : null}
         />
       ) : null}
     </div>

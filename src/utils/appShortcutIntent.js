@@ -5,11 +5,16 @@ export const readAppShortcutIntent = (search = '') => {
   const shortcut = normalizeShortcutValue(params.get('shortcut'));
 
   if (shortcut === 'tasks') {
-    return {
+    const focusTodoId = String(params.get('todoId') || '').trim();
+    const intent = {
       key: 'tasks',
       initialTab: 'todo',
       openQuickCapture: false,
     };
+    if (focusTodoId) {
+      intent.focusTodoId = focusTodoId;
+    }
+    return intent;
   }
 
   if (shortcut === 'capture') {

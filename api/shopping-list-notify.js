@@ -188,8 +188,13 @@ export const createShoppingListNotifyHandler = ({
           return res.status(404).json({ error: 'No active alert subscription was found for this device. Turn alerts off and on again, then retry.' });
         }
 
-        const requestedKind = req.body?.kind === 'habit-reminder' ? 'habit-reminder' : 'shopping-list';
+        const requestedKind = req.body?.kind === 'habit-reminder'
+          ? 'habit-reminder'
+          : req.body?.kind === 'task-reminder'
+            ? 'task-reminder'
+            : 'shopping-list';
         const isHabitTest = requestedKind === 'habit-reminder';
+        const isTaskTest = requestedKind === 'task-reminder';
         const payload = isHabitTest
           ? {
             title: 'Habit reminder test',
@@ -203,18 +208,31 @@ export const createShoppingListNotifyHandler = ({
               eventType: 'test',
             },
           }
-          : {
-            title: 'Shopping List alert test',
-            body: 'Alerts are working on this device.',
-            icon: '/pmworkspace-icon-192.png',
-            badge: '/pmworkspace-icon-192.png',
-            tag: `shopping-test:${user.id}`,
-            data: {
-              url: '/shopping',
-              kind: 'shopping-list',
-              eventType: 'test',
-            },
-          };
+          : isTaskTest
+            ? {
+              title: 'Task reminder test',
+              body: 'Timed task reminders are working on this device.',
+              icon: '/pmworkspace-icon-192.png',
+              badge: '/pmworkspace-icon-192.png',
+              tag: `task-reminder-test:${user.id}`,
+              data: {
+                url: '/?shortcut=tasks',
+                kind: 'task-reminder',
+                eventType: 'test',
+              },
+            }
+            : {
+              title: 'Shopping List alert test',
+              body: 'Alerts are working on this device.',
+              icon: '/pmworkspace-icon-192.png',
+              badge: '/pmworkspace-icon-192.png',
+              tag: `shopping-test:${user.id}`,
+              data: {
+                url: '/shopping',
+                kind: 'shopping-list',
+                eventType: 'test',
+              },
+            };
 
         const delivery = await sendToSubscriptions({ subscriptions, payload });
         const testDurationMs = performance.now() - startedAt;
@@ -234,7 +252,9 @@ export const createShoppingListNotifyHandler = ({
           ...delivery,
           message: isHabitTest
             ? 'Test habit reminder sent to this device.'
-            : 'Test alert sent to this device.',
+            : isTaskTest
+              ? 'Test task reminder sent to this device.'
+              : 'Test alert sent to this device.',
         });
       }
 

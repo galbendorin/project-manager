@@ -182,6 +182,23 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     if (task) { setActiveTab('schedule'); setScheduleFocusId(task.id); setEditingTask(null); setIsModalOpen(false); setPendingScheduledTaskId(null); }
   }, [pendingScheduledTaskId, projectData]);
 
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return undefined;
+    const handleServiceWorkerMessage = (event) => {
+      const message = event?.data;
+      if (!message || message.type !== 'task-reminder-open') return;
+      setActiveTab('todo');
+      setActiveSubView(null);
+      if (message.todoId) {
+        setPendingTodoFocusId(String(message.todoId));
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+    };
+  }, []);
+
   const handleRemoveFromTracker = useCallback((taskId) => {
     const trackerItem = tracker.find((t) => t.taskId === taskId);
     if (trackerItem) {
@@ -306,6 +323,7 @@ export function MainApp({ project, currentUserId, currentUserName, accentTheme, 
     isMobile,
     isOnline,
     launchShortcut,
+    onFocusTodo: setPendingTodoFocusId,
     readOnly: workspaceReadOnly,
     projectId: project.id,
     addTodo,

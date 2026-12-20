@@ -3,9 +3,13 @@ import { readLocalJson } from '../../utils/offlineState';
 import { readCompleteTodoRows } from '../../utils/todoSourceLoading';
 import {
   LEGACY_MANUAL_TODO_SELECT,
+  LEGACY_MANUAL_TODO_WITH_REMINDERS_SELECT,
   MANUAL_TODO_SELECT,
+  MANUAL_TODO_WITH_REMINDERS_SELECT,
   SHOPPING_MANUAL_TODO_EXTRA_FIELDS,
   SHOPPING_MANUAL_TODO_SELECT,
+  SHOPPING_MANUAL_TODO_WITH_REMINDERS_SELECT,
+  TASK_REMINDER_MANUAL_TODO_FIELDS,
   isMissingSchemaFieldError,
 } from '../../hooks/projectData/manualTodoUtils';
 import {
@@ -84,28 +88,46 @@ export const readTodoCommandState = () => {
 };
 
 export const loadAllManualTodos = async () => {
-  let selectClause = SHOPPING_MANUAL_TODO_SELECT;
-  let response = await readCompleteTodoRows(() => supabase
+  const selectFor = ({ includeShopping, includeExtended, includeReminders }) => {
+    if (includeShopping) {
+      return includeReminders ? SHOPPING_MANUAL_TODO_WITH_REMINDERS_SELECT : SHOPPING_MANUAL_TODO_SELECT;
+    }
+    if (includeExtended) {
+      return includeReminders ? MANUAL_TODO_WITH_REMINDERS_SELECT : MANUAL_TODO_SELECT;
+    }
+    return includeReminders ? LEGACY_MANUAL_TODO_WITH_REMINDERS_SELECT : LEGACY_MANUAL_TODO_SELECT;
+  };
+
+  let includeShopping = true;
+  let includeExtended = true;
+  let includeReminders = true;
+  const extendedFields = ['description', 'kanban_column_id', 'kanban_position'];
+
+  const runRead = () => readCompleteTodoRows(() => supabase
     .from('manual_todos')
-    .select(selectClause, { count: 'exact' })
+    .select(selectFor({ includeShopping, includeExtended, includeReminders }), { count: 'exact' })
     .neq('status', 'Done')
     .order('created_at', { ascending: true }).order('id', { ascending: true }));
 
-  if (response.error && isMissingSchemaFieldError(response.error, SHOPPING_MANUAL_TODO_EXTRA_FIELDS)) {
-    selectClause = MANUAL_TODO_SELECT;
-    response = await readCompleteTodoRows(() => supabase
-      .from('manual_todos')
-      .select(selectClause, { count: 'exact' })
-      .neq('status', 'Done')
-      .order('created_at', { ascending: true }).order('id', { ascending: true }));
-  }
+  let response = await runRead();
 
-  if (response.error && isMissingSchemaFieldError(response.error, ['description', 'kanban_column_id', 'kanban_position'])) {
-    response = await readCompleteTodoRows(() => supabase
-      .from('manual_todos')
-      .select(LEGACY_MANUAL_TODO_SELECT, { count: 'exact' })
-      .neq('status', 'Done')
-      .order('created_at', { ascending: true }).order('id', { ascending: true }));
+  for (let attempt = 0; attempt < 3 && response.error; attempt += 1) {
+    let changed = false;
+    if (includeReminders && isMissingSchemaFieldError(response.error, TASK_REMINDER_MANUAL_TODO_FIELDS)) {
+      includeReminders = false;
+      changed = true;
+    }
+    if (includeShopping && isMissingSchemaFieldError(response.error, SHOPPING_MANUAL_TODO_EXTRA_FIELDS)) {
+      includeShopping = false;
+      changed = true;
+    }
+    if (includeExtended && isMissingSchemaFieldError(response.error, extendedFields)) {
+      includeExtended = false;
+      includeShopping = false;
+      changed = true;
+    }
+    if (!changed) break;
+    response = await runRead();
   }
 
   return response;

@@ -52,3 +52,21 @@ test('isMissingRelationError detects relation-missing failures', () => {
   assert.equal(isMissingRelationError(relationError, 'manual_todos'), true);
   assert.equal(isMissingRelationError({ message: 'permission denied' }, 'manual_todos'), false);
 });
+
+test('mapManualTodoRow maps reminder fields cleanly and defaults missing values to empty strings', () => {
+  const withReminder = mapManualTodoRow({
+    id: 'todo_3',
+    title: 'Call dentist',
+    remind_at: '2026-12-21T09:00:00.000Z',
+    reminder_timezone: 'Europe/London',
+    reminder_sent_at: '2026-12-21T09:01:00.000Z',
+  });
+  assert.equal(withReminder.remindAt, '2026-12-21T09:00:00.000Z');
+  assert.equal(withReminder.reminderTimezone, 'Europe/London');
+  assert.equal(withReminder.reminderSentAt, '2026-12-21T09:01:00.000Z');
+
+  const withoutReminder = mapManualTodoRow({ id: 'todo_4', title: 'No reminder' });
+  assert.equal(withoutReminder.remindAt, '');
+  assert.equal(withoutReminder.reminderTimezone, '');
+  assert.equal(withoutReminder.reminderSentAt, '');
+});
