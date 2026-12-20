@@ -479,3 +479,63 @@ test('quick-capture and MCP pre-auth rate limit keys ignore arbitrary Bearer hea
   }, createMockRes());
   assert.deepEqual(mcpKeys, ['mcp-ip:203.0.113.10']);
 });
+
+test('MCP excludes promoted project-plan tasks from list_tasks and returns 409 on complete_task', async () => {
+  const pat = generatePersonalAccessToken();
+  const promotedId = '77777777-7777-4777-8777-777777777777';
+  const plainId = '88888888-8888-4888-8888-888888888888';
+  const db = createFakeDb({
+    tokens: [{ id: 't1', user_id: userA, token_hash: pat.tokenHash, scopes: ['tasks:read', 'tasks:write'], expires_at: null, revoked_at: null }],
+    projects: [{ id: ownProject, name: 'Client Alpha', user_id: userA, organization_id: null }],
+    todos: [
+      {
+        id: promotedId,
+        user_id: userA,
+        project_id: ownProject,
+        title: 'Stale promoted source title',
+        description: '',
+        due_date: '2026-12-01',
+        status: 'Open',
+        recurrence: null,
+        meta: { projectPlanLink: { projectId: ownProject, taskId: 42 } },
+      },
+      {
+        id: plainId,
+        user_id: userA,
+        project_id: ownProject,
+        title: 'Regular manual task',
+        description: '',
+        due_date: null,
+        status: 'Open',
+        recurrence: null,
+        meta: {},
+      },
+    ],
+  });
+
+  const handler = createMcpServerHandler({
+    supabase: db,
+    applyCors: () => {},
+    rateLimit: async () => ({ ok: true }),
+    now: () => new Date('2026-12-20T14:00:00Z'),
+  });
+
+  const listRes = createMockRes();
+  await handler({
+    method: 'POST',
+    headers: { authorization: `Bearer ${pat.rawToken}` },
+    body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_tasks', arguments: { status: 'all' } } },
+  }, listRes);
+  const listPayload = JSON.parse(listRes.body.result.content[0].text);
+  assert.deepEqual(listPayload.tasks.map((t) => t.id), [plainId]);
+
+  const completeRes = createMockRes();
+  await handler({
+    method: 'POST',
+    headers: { authorization: `Bearer ${pat.rawToken}` },
+    body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'complete_task', arguments: { todoId: promotedId } } },
+  }, completeRes);
+  assert.equal(completeRes.body.result.isError, true);
+  assert.equal(JSON.parse(completeRes.body.result.content[0].text).status, 409);
+  assert.equal(db.todos.find((t) => t.id === promotedId).status, 'Open');
+});

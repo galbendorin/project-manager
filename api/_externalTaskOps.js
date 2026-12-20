@@ -188,6 +188,8 @@ export const verifyProjectAccess = async (supabase, userId, projectId, { require
   return { ok: true, project };
 };
 
+const hasProjectPlanLink = (row) => Boolean(row?.meta && typeof row.meta === 'object' && row.meta.projectPlanLink);
+
 export const listExternalTasks = async (supabase, userId, {
   projectId = null,
   status = 'Open',
@@ -195,6 +197,7 @@ export const listExternalTasks = async (supabase, userId, {
   limit = 50,
 } = {}) => {
   const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 100));
+  const fetchLimit = Math.min(safeLimit + 50, 200);
   const normalizedStatus = status === 'Done' ? 'Done' : status === 'all' ? 'all' : 'Open';
   const projectMap = await loadProjectRoleMaps(supabase, userId);
   const projectNameById = new Map([...projectMap.values()].map((p) => [p.id, p.name]));
@@ -211,7 +214,7 @@ export const listExternalTasks = async (supabase, userId, {
 
   let query = supabase
     .from('manual_todos')
-    .select('id, user_id, project_id, title, description, due_date, status, recurrence, remind_at, reminder_timezone, reminder_sent_at, created_at, updated_at, completed_at');
+    .select('id, user_id, project_id, title, description, due_date, status, recurrence, meta, remind_at, reminder_timezone, reminder_sent_at, created_at, updated_at, completed_at');
 
   if (projectId) {
     query = query.eq('project_id', String(projectId).trim());
@@ -233,15 +236,18 @@ export const listExternalTasks = async (supabase, userId, {
 
   const { data, error } = await query
     .order(onlyReminders ? 'remind_at' : 'created_at', { ascending: onlyReminders })
-    .limit(safeLimit);
+    .limit(fetchLimit);
 
   if (error) {
     return { ok: false, status: 500, error: 'Unable to load tasks.' };
   }
 
-  const filtered = (data || []).filter((row) => (
-    !row.project_id ? row.user_id === userId : projectMap.has(row.project_id)
-  ));
+  const filtered = (data || [])
+    .filter((row) => (
+      !hasProjectPlanLink(row)
+      && (!row.project_id ? row.user_id === userId : projectMap.has(row.project_id))
+    ))
+    .slice(0, safeLimit);
 
   return {
     ok: true,
@@ -344,7 +350,7 @@ export const completeExternalTask = async (supabase, userId, todoId) => {
 
   const { data: existing, error: loadError } = await supabase
     .from('manual_todos')
-    .select('id, user_id, project_id, title, status, recurrence, completed_at')
+    .select('id, user_id, project_id, title, status, recurrence, meta, completed_at')
     .eq('id', normalizedId)
     .maybeSingle();
 
@@ -368,6 +374,14 @@ export const completeExternalTask = async (supabase, userId, todoId) => {
     if (access.project) {
       projectNameById.set(access.project.id, access.project.name);
     }
+  }
+
+  if (hasProjectPlanLink(existing)) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Promoted project-plan tasks must be updated in PM Workspace.',
+    };
   }
 
   if (existing.recurrence && existing.status !== 'Done') {

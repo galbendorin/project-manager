@@ -23,7 +23,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'list_tasks',
-    description: 'List tasks and upcoming reminders for the signed-in user.',
+    description: 'List unlinked manual tasks and upcoming reminders for the signed-in user (promoted project-plan tasks are managed in PM Workspace).',
     requiredScope: 'tasks:read',
     inputSchema: {
       type: 'object',
@@ -59,7 +59,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'complete_task',
-    description: 'Mark an existing non-recurring task as Done. Recurring tasks must be completed in PM Workspace.',
+    description: 'Mark an existing non-recurring, unlinked task as Done. Recurring and promoted project-plan tasks must be completed in PM Workspace.',
     requiredScope: 'tasks:write',
     inputSchema: {
       type: 'object',
