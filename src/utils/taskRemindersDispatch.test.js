@@ -17,7 +17,7 @@ const createStubSupabase = ({
 
   const buildChain = (table, action = 'select', payload = null) => {
     const filters = [];
-    let orderCol = null;
+    const orderCols = [];
     let rangeBounds = null;
     const chain = {
       eq(col, val) {
@@ -41,7 +41,7 @@ const createStubSupabase = ({
         return chain;
       },
       order(col) {
-        orderCol = col;
+        orderCols.push(col);
         return chain;
       },
       range(from, to) {
@@ -95,6 +95,15 @@ const createStubSupabase = ({
             error: { code: '42703', message: 'column projects.organization_id does not exist' },
           }).then(resolve, reject);
         }
+        if (table === 'organization_members') {
+          const selectedCols = String(chain._selectClause || '').split(',').map((s) => s.trim());
+          if (selectedCols.includes('id') || orderCols.includes('id')) {
+            return Promise.resolve({
+              data: null,
+              error: { code: '42703', message: 'column organization_members.id does not exist' },
+            }).then(resolve, reject);
+          }
+        }
 
         let rows = [];
         if (table === 'manual_todos') rows = [...todos];
@@ -110,8 +119,14 @@ const createStubSupabase = ({
           if (f.op === 'lte') rows = rows.filter((r) => new Date(r[f.col]).getTime() <= new Date(f.val).getTime());
           if (f.op === 'in') rows = rows.filter((r) => f.val.includes(r[f.col]));
         }
-        if (orderCol) {
-          rows.sort((a, b) => String(a[orderCol] ?? '').localeCompare(String(b[orderCol] ?? '')));
+        if (orderCols.length > 0) {
+          rows.sort((a, b) => {
+            for (const col of orderCols) {
+              const cmp = String(a[col] ?? '').localeCompare(String(b[col] ?? ''));
+              if (cmp !== 0) return cmp;
+            }
+            return 0;
+          });
         }
         if (rangeBounds) {
           rows = rows.slice(rangeBounds.from, rangeBounds.to + 1);
@@ -226,7 +241,7 @@ test('taskRemindersDispatch enforces access checks, stale window, claims atomica
   ];
 
   const projects = [{ id: 'proj-org', user_id: 'user-a', name: 'Client Rollout', organization_id: 'org-1' }];
-  const orgMembers = [{ id: 'om-1', organization_id: 'org-1', user_id: 'user-b' }];
+  const orgMembers = [{ organization_id: 'org-1', user_id: 'user-b' }];
   const subscriptions = [
     { id: 's1', user_id: 'user-a', endpoint: 'https://push.test/a', subscription: { endpoint: 'https://push.test/a' }, is_active: true },
     { id: 's2', user_id: 'user-b', endpoint: 'https://push.test/b', subscription: { endpoint: 'https://push.test/b' }, is_active: true },

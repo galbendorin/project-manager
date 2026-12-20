@@ -188,6 +188,25 @@ test('TodoDetailDialog edits/clears reminders for manual tasks, shows inline ena
   await render({ todo: { ...baseTodo, isDerived: true, source: 'Action Log' } });
   const derivedReminderSection = findAll(root.toJSON(), (n) => n.type === 'section' && n.props['aria-label'] === 'Reminder');
   assert.equal(derivedReminderSection.length, 0);
+
+  // Editing a reminder whose saved timezone differs from the browser timezone (e.g. America/New_York in Europe/London)
+  // saves in the same timezone used to display it.
+  const nyUpdates = [];
+  await render({
+    todo: {
+      ...baseTodo,
+      remindAt: '2026-12-21T14:00:00.000Z', // 09:00 EST
+      reminderTimezone: 'America/New_York',
+    },
+    onUpdateTodo: (id, field, value) => { nyUpdates.push({ id, field, value }); },
+  });
+  const nyTimeInput = findAll(root.toJSON(), (n) => n.type === 'input' && n.props['aria-label'] === 'Reminder time')[0];
+  assert.equal(nyTimeInput.props.value, '09:00');
+  await act(async () => {
+    nyTimeInput.props.onChange({ target: { value: '09:30' } });
+  });
+  assert.equal(nyUpdates.at(-1).value.reminderTimezone, 'America/New_York');
+  assert.equal(nyUpdates.at(-1).value.remindAt, '2026-12-21T14:30:00.000Z');
 });
 
 test('TodoViewHeaderControls renders 6 focus buttons and shows phone alerts bar only in Reminders view', async () => {

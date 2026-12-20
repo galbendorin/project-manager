@@ -73,7 +73,7 @@ export default function TodoDetailDialog({
       return;
     }
     if (nextDate && nextTime) {
-      const tz = getBrowserTimeZone();
+      const tz = reminderTz;
       const remindAt = buildReminderIsoFromLocalInputs(nextDate, nextTime, tz);
       if (remindAt) {
         void update('reminder', { remindAt, reminderTimezone: tz });

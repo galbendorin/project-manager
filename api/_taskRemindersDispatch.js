@@ -27,13 +27,16 @@ const isMissingColumnError = (error, columnNames = []) => {
 const fetchAllPagedRows = async (buildQuery, { pageSize = DEFAULT_PAGE_SIZE, orderColumn = 'id' } = {}) => {
   const rows = [];
   let offset = 0;
+  const orderColumns = Array.isArray(orderColumn) ? orderColumn : [orderColumn];
 
   while (true) {
     let query = buildQuery();
     const canOrder = typeof query?.order === 'function';
     const canRange = typeof query?.range === 'function';
     if (canOrder) {
-      query = query.order(orderColumn, { ascending: true });
+      for (const col of orderColumns) {
+        if (col) query = query.order(col, { ascending: true });
+      }
     }
     if (canRange) {
       query = query.range(offset, offset + pageSize - 1);
@@ -240,9 +243,9 @@ export const createTaskRemindersDispatcher = ({
         organizationIds,
         (orgChunk) => supabase
           .from('organization_members')
-          .select('id, organization_id, user_id')
+          .select('organization_id, user_id')
           .in('organization_id', orgChunk),
-        { chunkSize: idChunkSize, pageSize },
+        { chunkSize: idChunkSize, pageSize, orderColumn: ['organization_id', 'user_id'] },
       );
 
       if (orgMembersResult.error) {
