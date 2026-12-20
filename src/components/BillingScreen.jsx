@@ -11,6 +11,7 @@ import { supabase } from '../lib/supabase';
 
 const AccountSecurityPanel = lazy(() => import('./AccountSecurityPanel'));
 const AccountPasswordPanel = lazy(() => import('./AccountPasswordPanel'));
+const AccountApiTokensPanel = lazy(() => import('./AccountApiTokensPanel'));
 
 export default function BillingScreen({ onClose, onOpenPricing }) {
   const [portalLoading, setPortalLoading] = useState(false);
@@ -18,6 +19,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
   const [exportState, setExportState] = useState({ status: 'idle', message: '' });
   const [showSecurity, setShowSecurity] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showTokens, setShowTokens] = useState(false);
   const exportRequest = useRef(null);
   const isOnline = useOnlineStatus();
   const { user } = useAuth();
@@ -336,6 +338,11 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
               className="pm-subtle-button min-h-[44px] rounded-lg px-3 py-2 text-sm font-semibold">
               {showSecurity ? 'Hide authenticator settings' : 'Manage authenticator'}
             </button>
+            <button type="button" aria-expanded={showTokens} aria-controls="account-api-tokens-panel"
+              onClick={() => setShowTokens(open => !open)}
+              className="pm-subtle-button min-h-[44px] rounded-lg px-3 py-2 text-sm font-semibold">
+              {showTokens ? 'Hide API tokens & shortcuts' : 'Manage API tokens & shortcuts'}
+            </button>
           </div>
           <div id="account-password-panel">
             {showPassword && userId && (
@@ -348,6 +355,13 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
             {showSecurity && userId && (
               <Suspense fallback={<p role="status" className="mt-2 text-sm text-slate-600">Loading authenticator settings…</p>}>
                 <AccountSecurityPanel key={userId} userId={userId} isOnline={isOnline} />
+              </Suspense>
+            )}
+          </div>
+          <div id="account-api-tokens-panel">
+            {showTokens && userId && (
+              <Suspense fallback={<p role="status" className="mt-2 text-sm text-slate-600">Loading API tokens…</p>}>
+                <AccountApiTokensPanel key={userId} userId={userId} isOnline={isOnline} />
               </Suspense>
             )}
           </div>

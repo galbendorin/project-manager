@@ -96,6 +96,18 @@
       "destination": "/api/account?op=delete"
     },
     {
+      "source": "/api/account-tokens",
+      "destination": "/api/account?op=tokens"
+    },
+    {
+      "source": "/api/quick-capture",
+      "destination": "/api/account?op=quick-capture"
+    },
+    {
+      "source": "/api/mcp",
+      "destination": "/api/account?op=mcp"
+    },
+    {
       "source": "/api/organizations-create",
       "destination": "/api/organizations?op=create"
     },
