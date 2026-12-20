@@ -190,7 +190,11 @@ self.addEventListener('push', (event) => {
   }
 
   const kind = data?.data?.kind || 'shopping-list';
-  const fallbackUrl = kind === 'habit-reminder' ? '/habits' : '/shopping';
+  const fallbackUrl = kind === 'habit-reminder'
+    ? '/habits'
+    : kind === 'task-reminder'
+      ? '/?shortcut=tasks'
+      : '/shopping';
   const targetUrl = data?.data?.url || fallbackUrl;
   const title = data.title || 'PM Workspace';
   const options = {
@@ -222,7 +226,11 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   const kind = event.notification?.data?.kind || 'shopping-list';
-  const fallbackUrl = kind === 'habit-reminder' ? '/habits' : '/shopping';
+  const fallbackUrl = kind === 'habit-reminder'
+    ? '/habits'
+    : kind === 'task-reminder'
+      ? '/?shortcut=tasks'
+      : '/shopping';
   const rawUrl = event.notification?.data?.url || fallbackUrl;
   const targetUrl = new URL(rawUrl, self.location.origin);
   const targetHref = targetUrl.toString();
@@ -236,6 +244,12 @@ self.addEventListener('notificationclick', (event) => {
           client.postMessage({
             type: 'shopping-list-open',
             projectId: event.notification?.data?.projectId || '',
+            url: rawUrl,
+          });
+        } else if (kind === 'task-reminder') {
+          client.postMessage({
+            type: 'task-reminder-open',
+            todoId: event.notification?.data?.todoId || '',
             url: rawUrl,
           });
         }

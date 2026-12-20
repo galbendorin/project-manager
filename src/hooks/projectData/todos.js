@@ -1,4 +1,5 @@
 import { getCurrentDate, getNextRecurringDueDate } from '../../utils/helpers.js';
+import { computeNextRecurringReminderIso } from '../../utils/taskReminders.js';
 import { createManualTodoId, normalizeTodoRecurrence } from './manualTodoUtils.js';
 
 export const createLocalManualTodo = ({ todoData = {}, projectId, userId, ts }) => {
@@ -9,6 +10,8 @@ export const createLocalManualTodo = ({ todoData = {}, projectId, userId, ts }) 
   const nextDueDate = Object.prototype.hasOwnProperty.call(todoData, 'dueDate')
     ? (todoData.dueDate || '')
     : getCurrentDate();
+  const nextRemindAt = todoData.remindAt || '';
+  const nextReminderTimezone = nextRemindAt ? (todoData.reminderTimezone || '') : '';
 
   return {
     _id: createManualTodoId(),
@@ -22,6 +25,9 @@ export const createLocalManualTodo = ({ todoData = {}, projectId, userId, ts }) 
     recurrence: normalizedRecurrence,
     kanbanColumnId: todoData.kanbanColumnId || null,
     kanbanPosition: Number.isFinite(Number(todoData.kanbanPosition)) ? Number(todoData.kanbanPosition) : 0,
+    remindAt: nextRemindAt,
+    reminderTimezone: nextReminderTimezone,
+    reminderSentAt: '',
     createdAt: ts,
     updatedAt: ts,
     completedAt: todoData.status === 'Done' ? ts : ''
@@ -53,6 +59,29 @@ export const buildLocalTodoUpdate = ({ todo, key, value, userId, ts }) => {
     localUpdated.kanbanColumnId = value?.kanbanColumnId || null;
     localUpdated.kanbanPosition = Number.isFinite(Number(value?.kanbanPosition)) ? Number(value.kanbanPosition) : 0;
   }
+  if (key === 'remindAt') {
+    const nextRemindAt = value || '';
+    if (nextRemindAt !== (todo.remindAt || '')) {
+      localUpdated.reminderSentAt = '';
+    }
+    localUpdated.remindAt = nextRemindAt;
+    if (!nextRemindAt) {
+      localUpdated.reminderTimezone = '';
+      localUpdated.reminderSentAt = '';
+    }
+  }
+  if (key === 'reminder') {
+    const nextRemindAt = value?.remindAt || '';
+    const nextTimezone = nextRemindAt ? (value?.reminderTimezone || todo.reminderTimezone || '') : '';
+    if (nextRemindAt !== (todo.remindAt || '')) {
+      localUpdated.reminderSentAt = '';
+    }
+    localUpdated.remindAt = nextRemindAt;
+    localUpdated.reminderTimezone = nextTimezone;
+    if (!nextRemindAt) {
+      localUpdated.reminderSentAt = '';
+    }
+  }
   if (key === 'status') {
     localUpdated.status = value;
     localUpdated.completedAt = value === 'Done' ? (todo.completedAt || ts) : '';
@@ -60,6 +89,9 @@ export const buildLocalTodoUpdate = ({ todo, key, value, userId, ts }) => {
 
   const nextRecurringDueDate = transitionedToDone && normalizedRecurrence
     ? getNextRecurringDueDate(localUpdated.dueDate, normalizedRecurrence, getCurrentDate())
+    : '';
+  const nextRecurringRemindAt = transitionedToDone && normalizedRecurrence && localUpdated.remindAt
+    ? (computeNextRecurringReminderIso(localUpdated.remindAt, nextRecurringDueDate, localUpdated.reminderTimezone) || '')
     : '';
 
   let followUpLocal = null;
@@ -76,6 +108,9 @@ export const buildLocalTodoUpdate = ({ todo, key, value, userId, ts }) => {
       recurrence: normalizedRecurrence,
       kanbanColumnId: localUpdated.kanbanColumnId || null,
       kanbanPosition: 0,
+      remindAt: nextRecurringRemindAt,
+      reminderTimezone: nextRecurringRemindAt ? (localUpdated.reminderTimezone || '') : '',
+      reminderSentAt: '',
       createdAt: ts,
       updatedAt: ts,
       completedAt: ''
@@ -115,6 +150,24 @@ export const buildTodoUpdatePatch = ({ todo, key, value, normalizedRecurrence, n
     patch.kanban_column_id = value?.kanbanColumnId || null;
     patch.kanban_position = Number.isFinite(Number(value?.kanbanPosition)) ? Number(value.kanbanPosition) : 0;
   }
+  if (key === 'remindAt') {
+    const nextRemindAt = value || null;
+    patch.remind_at = nextRemindAt;
+    if (!nextRemindAt) {
+      patch.reminder_timezone = null;
+      patch.reminder_sent_at = null;
+    } else if (nextRemindAt !== (todo.remindAt || null)) {
+      patch.reminder_sent_at = null;
+    }
+  }
+  if (key === 'reminder') {
+    const nextRemindAt = value?.remindAt || null;
+    patch.remind_at = nextRemindAt;
+    patch.reminder_timezone = nextRemindAt ? (value?.reminderTimezone || todo.reminderTimezone || null) : null;
+    if (!nextRemindAt || nextRemindAt !== (todo.remindAt || null)) {
+      patch.reminder_sent_at = null;
+    }
+  }
   if (key === 'status') {
     patch.status = nextStatus === 'Done' ? 'Done' : 'Open';
     patch.completed_at = nextStatus === 'Done' ? (todo.completedAt || ts) : null;
@@ -128,6 +181,7 @@ export const buildRecurringFollowUpInsert = ({
   normalizedRecurrence,
   nextRecurringDueDate,
   supportsExtendedFields = true,
+  supportsReminderFields = false,
 }) => {
   const payload = {
     user_id: userId,
@@ -145,6 +199,17 @@ export const buildRecurringFollowUpInsert = ({
     payload.description = localUpdated.description || '';
     payload.kanban_column_id = localUpdated.kanbanColumnId || null;
     payload.kanban_position = 0;
+  }
+
+  if (supportsReminderFields && localUpdated.remindAt) {
+    const nextRemindAt = computeNextRecurringReminderIso(
+      localUpdated.remindAt,
+      nextRecurringDueDate,
+      localUpdated.reminderTimezone,
+    );
+    payload.remind_at = nextRemindAt || null;
+    payload.reminder_timezone = nextRemindAt ? (localUpdated.reminderTimezone || null) : null;
+    payload.reminder_sent_at = null;
   }
 
   return payload;

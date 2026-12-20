@@ -3,6 +3,7 @@ import { matrixPriorityForTask, taskViewIdentity } from '../utils/todoEisenhower
 import { formatDate } from '../utils/helpers';
 import { IconArrowDown, IconArrowUp } from './Icons';
 import TaskRecurrenceIndicator from './TaskRecurrenceIndicator';
+import TaskReminderBadge from './TaskReminderBadge';
 import TaskChecklistBadge from './TaskChecklistBadge';
 
 const CompletionTickButton = ({ checked, onClick, label }) => (
@@ -192,6 +193,7 @@ const TodoListCard = ({
               {todo.owner ? <span title={todo.owner}>{ownerBadgeLabel(todo.owner)}</span> : null}
               {todo.dueDate ? <span className={bucketKey === 'overdue' ? 'task-overdue' : ''}>{formatDate(todo.dueDate)}{bucketKey === 'overdue' ? ' · Overdue' : ''}</span> : null}
               <TaskRecurrenceIndicator recurrence={todo.recurrence} />
+              <TaskReminderBadge todo={todo} />
               <TaskChecklistBadge compact summary={getChecklistSummary?.(todo)} />
             </div>
           </button>

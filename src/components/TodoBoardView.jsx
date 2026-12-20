@@ -3,6 +3,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { matrixPriorityForTask, taskViewIdentity } from '../utils/todoEisenhower';
 import { formatDate } from '../utils/helpers';
 import TaskRecurrenceIndicator from './TaskRecurrenceIndicator';
+import TaskReminderBadge from './TaskReminderBadge';
 import { IconArrowDown, IconArrowUp } from './Icons';
 import TaskChecklistBadge from './TaskChecklistBadge';
 
@@ -208,6 +209,7 @@ const TodoBoardCard = ({
               ) : null}
               <TaskChecklistBadge compact summary={getChecklistSummary?.(todo)} />
               <TaskRecurrenceIndicator recurrence={todo.recurrence} />
+              <TaskReminderBadge todo={todo} />
             </div>
           </button>
 

@@ -22,6 +22,7 @@ export function useWorkspaceQuickCapture({
   setUndoAction,
   setActiveTab,
   setActiveSubView,
+  onFocusTodo,
 }) {
   const appliedLaunchShortcutRef = useRef('');
   const [isQuickCaptureOpen, setIsQuickCaptureOpen] = useState(false);
@@ -88,12 +89,16 @@ export function useWorkspaceQuickCapture({
   useEffect(() => {
     if (!launchShortcut?.key || !projectId) return;
 
-    const intentKey = `${projectId}:${launchShortcut.key}`;
+    const intentKey = `${projectId}:${launchShortcut.key}:${launchShortcut.focusTodoId || ''}`;
     if (appliedLaunchShortcutRef.current === intentKey) return;
 
     if (launchShortcut.initialTab) {
       setActiveTab(launchShortcut.initialTab);
       setActiveSubView(null);
+    }
+
+    if (launchShortcut.focusTodoId) {
+      onFocusTodo?.(launchShortcut.focusTodoId);
     }
 
     if (launchShortcut.openQuickCapture && isMobile && !readOnly) {
@@ -103,7 +108,7 @@ export function useWorkspaceQuickCapture({
     }
 
     appliedLaunchShortcutRef.current = intentKey;
-  }, [isMobile, launchShortcut, projectId, readOnly, setActiveSubView, setActiveTab]);
+  }, [isMobile, launchShortcut, onFocusTodo, projectId, readOnly, setActiveSubView, setActiveTab]);
 
   const handleSubmitQuickCapture = useCallback(async () => {
     if (readOnly) return;

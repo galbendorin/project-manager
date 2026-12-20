@@ -1,14 +1,56 @@
 import React from 'react';
 import { getTodoCreationDueDate } from '../utils/todoCalendarSections';
 import { MATRIX_QUADRANTS } from '../utils/todoEisenhower';
+import {
+  buildQuickReminderIso,
+  buildReminderIsoFromLocalInputs,
+  getBrowserTimeZone,
+  parseReminderDateTimeInputs,
+} from '../utils/taskReminders';
 
 export default function TaskCreationFields({ draft, onChange, today, projects = [], showProject = true, matrix = false }) {
   const tomorrow = getTodoCreationDueDate('today', today, 'tomorrow');
   const friday = getTodoCreationDueDate('this_week', today);
+  const reminderTz = draft.reminderTimezone || getBrowserTimeZone();
+  const parsedReminder = parseReminderDateTimeInputs(draft.remindAt, reminderTz);
+  const reminderDateValue = draft.reminderDateDraft ?? parsedReminder.date;
+  const reminderTimeValue = draft.reminderTimeDraft ?? parsedReminder.time;
+
   const changeDeadline = value => {
     const dueDate = value === 'none' ? '' : value;
     onChange({ dueDate, ...(!draft.workDayExplicit ? { workDay: dueDate || draft.fallbackDay || '' } : {}) });
   };
+  const changeReminder = (nextDate, nextTime) => {
+    const tz = draft.reminderTimezone || getBrowserTimeZone();
+    const remindAt = nextDate && nextTime ? buildReminderIsoFromLocalInputs(nextDate, nextTime, tz) : '';
+    onChange({
+      reminderDateDraft: nextDate,
+      reminderTimeDraft: nextTime,
+      remindAt,
+      reminderTimezone: remindAt ? tz : '',
+    });
+  };
+  const applyPreset = (preset) => {
+    const tz = getBrowserTimeZone();
+    const remindAt = buildQuickReminderIso(preset, new Date(), tz);
+    if (!remindAt) return;
+    const parts = parseReminderDateTimeInputs(remindAt, tz);
+    onChange({
+      reminderDateDraft: parts.date,
+      reminderTimeDraft: parts.time,
+      remindAt,
+      reminderTimezone: tz,
+    });
+  };
+  const clearReminder = () => {
+    onChange({
+      reminderDateDraft: '',
+      reminderTimeDraft: '',
+      remindAt: '',
+      reminderTimezone: '',
+    });
+  };
+
   return <div className="task-creation-fields">
     <label>Due date
       <select aria-label="Due date shortcut" value="" onChange={event => { if (event.target.value !== 'custom') changeDeadline(event.target.value); }}>
@@ -23,5 +65,17 @@ export default function TaskCreationFields({ draft, onChange, today, projects = 
       <label>Personal work day<input aria-label="Personal work day for new task" type="date" value={draft.workDay || ''} onChange={event => onChange({ workDay: event.target.value, workDayExplicit: true })} /></label>
       {draft.dueDate && draft.dueDate < today ? <p>This deadline is overdue. Your chosen quadrant stays unchanged.</p> : null}
     </> : null}
+    <div className="task-reminder-creation">
+      <span className="task-reminder-creation-label">Remind me (optional)</span>
+      <div className="task-reminder-editor-inputs">
+        <label>Reminder date<input aria-label="Reminder date for new task" type="date" value={reminderDateValue} onChange={event => changeReminder(event.target.value, reminderTimeValue)} /></label>
+        <label>Reminder time<input aria-label="Reminder time for new task" type="time" value={reminderTimeValue} onChange={event => changeReminder(reminderDateValue || draft.dueDate || today, event.target.value)} /></label>
+      </div>
+      <div className="task-reminder-presets">
+        <button type="button" onClick={() => applyPreset('in-1h')}>+1h</button>
+        <button type="button" onClick={() => applyPreset('tomorrow-9')}>Tomorrow 09:00</button>
+        {(reminderDateValue || reminderTimeValue || draft.remindAt) ? <button type="button" onClick={clearReminder}>Clear</button> : null}
+      </div>
+    </div>
   </div>;
 }

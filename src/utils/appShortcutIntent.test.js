@@ -22,3 +22,12 @@ test('readAppShortcutIntent ignores unknown shortcuts', () => {
   assert.equal(readAppShortcutIntent('?shortcut=unknown'), null);
   assert.equal(readAppShortcutIntent(''), null);
 });
+
+test('readAppShortcutIntent includes focusTodoId when todoId is provided for tasks', () => {
+  assert.deepEqual(readAppShortcutIntent('?shortcut=tasks&todoId=todo-123'), {
+    key: 'tasks',
+    initialTab: 'todo',
+    openQuickCapture: false,
+    focusTodoId: 'todo-123',
+  });
+});

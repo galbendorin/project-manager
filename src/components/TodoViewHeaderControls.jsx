@@ -7,6 +7,7 @@ const FOCUS_OPTIONS = [
   { value: TODO_FOCUS_VIEWS.tomorrow, label: 'Tomorrow' },
   { value: TODO_FOCUS_VIEWS.mine, label: 'My Work' },
   { value: TODO_FOCUS_VIEWS.nextSevenDays, label: 'Next 7' },
+  { value: TODO_FOCUS_VIEWS.reminders, label: 'Reminders' },
   { value: TODO_FOCUS_VIEWS.all, label: 'All Work' },
 ];
 
@@ -58,6 +59,7 @@ export default function TodoViewHeaderControls({
   viewMode,
   visibleOpenTodos,
   calendarAvailable = true,
+  reminderAlerts = null,
 }) {
   const secondaryFilterCount = [sourceFilter, ownerFilter, recurrenceFilter, bucketFilter].filter(values => values.length > 0).length;
   const [filtersOpen, setFiltersOpen] = useState(secondaryFilterCount > 0);
@@ -148,7 +150,7 @@ export default function TodoViewHeaderControls({
         </div>
       </div>
 
-      <div className="task-command-row">{viewMode !== 'calendar' ? <div className="task-focus-options grid grid-cols-5 gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1" aria-label="Task focus">
+      <div className="task-command-row">{viewMode !== 'calendar' ? <div className="task-focus-options grid grid-cols-6 gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1" aria-label="Task focus">
         {FOCUS_OPTIONS.map((option) => {
           const isActive = focusView === option.value;
           return (
@@ -180,6 +182,46 @@ export default function TodoViewHeaderControls({
       </div> : null}</div>
 
       {viewMode !== 'calendar' && focusView === TODO_FOCUS_VIEWS.tomorrow ? <p className="text-xs text-slate-500">Tasks due tomorrow or personally planned for tomorrow.</p> : null}
+      {viewMode !== 'calendar' && focusView === TODO_FOCUS_VIEWS.reminders && reminderAlerts ? (
+        <div className="task-reminder-bar" role="region" aria-label="Phone reminder alerts">
+          <div className="task-reminder-bar-copy">
+            <span className="task-reminder-bar-status">
+              {!reminderAlerts.supported
+                ? 'Add to iPhone Home Screen for alerts'
+                : reminderAlerts.enabled
+                  ? 'Phone alerts are on for this device'
+                  : 'Phone alerts are off on this device'}
+            </span>
+            <span className="task-reminder-bar-note">
+              {reminderAlerts.message || (
+                !reminderAlerts.supported
+                  ? 'Open pmworkspace.com in Safari, tap Share, then Add to Home Screen.'
+                  : 'Reminders are checked every 15 minutes and sent as push alerts.'
+              )}
+            </span>
+          </div>
+          {reminderAlerts.supported ? (
+            <button
+              type="button"
+              className="task-reminder-bar-action"
+              disabled={reminderAlerts.busy}
+              onClick={() => {
+                if (reminderAlerts.enabled) {
+                  void reminderAlerts.sendTestAlert?.();
+                } else {
+                  void reminderAlerts.enableAlerts?.();
+                }
+              }}
+            >
+              {reminderAlerts.busy
+                ? 'Working…'
+                : reminderAlerts.enabled
+                  ? 'Send test reminder'
+                  : 'Enable phone alerts'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {isMobile ? (
         <div className="space-y-3">

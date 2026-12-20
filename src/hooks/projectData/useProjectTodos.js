@@ -17,7 +17,10 @@ import {
 } from './recurringFollowUp';
 import {
   MANUAL_TODO_SELECT,
+  MANUAL_TODO_WITH_REMINDERS_SELECT,
   LEGACY_MANUAL_TODO_SELECT,
+  LEGACY_MANUAL_TODO_WITH_REMINDERS_SELECT,
+  TASK_REMINDER_MANUAL_TODO_FIELDS,
   mapManualTodoRow,
   normalizeTodoRecurrence,
   isMissingRelationError,
@@ -39,7 +42,19 @@ import {
 
 const EXTENDED_MANUAL_TODO_FIELDS = ['description', 'kanban_column_id', 'kanban_position'];
 
-const buildManualTodoInsertPayload = (todo, userId, supportsExtendedFields = true) => {
+const getManualTodoSelect = (supportsExtended = true, supportsReminders = true) => {
+  if (supportsExtended) {
+    return supportsReminders ? MANUAL_TODO_WITH_REMINDERS_SELECT : MANUAL_TODO_SELECT;
+  }
+  return supportsReminders ? LEGACY_MANUAL_TODO_WITH_REMINDERS_SELECT : LEGACY_MANUAL_TODO_SELECT;
+};
+
+const buildManualTodoInsertPayload = (
+  todo,
+  userId,
+  supportsExtendedFields = true,
+  supportsReminderFields = true,
+) => {
   const payload = {
     user_id: userId,
     project_id: todo.projectId || null,
@@ -58,10 +73,20 @@ const buildManualTodoInsertPayload = (todo, userId, supportsExtendedFields = tru
     payload.kanban_position = Number.isFinite(Number(todo.kanbanPosition)) ? Number(todo.kanbanPosition) : 0;
   }
 
+  if (supportsReminderFields) {
+    payload.remind_at = todo.remindAt || null;
+    payload.reminder_timezone = todo.remindAt ? (todo.reminderTimezone || null) : null;
+    payload.reminder_sent_at = null;
+  }
+
   return payload;
 };
 
-const buildManualTodoUpdatePayload = (patch = {}, supportsExtendedFields = true) => {
+const buildManualTodoUpdatePayload = (
+  patch = {},
+  supportsExtendedFields = true,
+  supportsReminderFields = true,
+) => {
   const nextPatch = {};
   if (Object.prototype.hasOwnProperty.call(patch, 'projectId')) nextPatch.project_id = patch.projectId || null;
   if (Object.prototype.hasOwnProperty.call(patch, 'title')) nextPatch.title = patch.title || '';
@@ -79,6 +104,12 @@ const buildManualTodoUpdatePayload = (patch = {}, supportsExtendedFields = true)
     if (Object.prototype.hasOwnProperty.call(patch, 'kanbanPosition')) nextPatch.kanban_position = Number.isFinite(Number(patch.kanbanPosition)) ? Number(patch.kanbanPosition) : 0;
   }
 
+  if (supportsReminderFields) {
+    if (Object.prototype.hasOwnProperty.call(patch, 'remindAt')) nextPatch.remind_at = patch.remindAt || null;
+    if (Object.prototype.hasOwnProperty.call(patch, 'reminderTimezone')) nextPatch.reminder_timezone = patch.reminderTimezone || null;
+    if (Object.prototype.hasOwnProperty.call(patch, 'reminderSentAt')) nextPatch.reminder_sent_at = patch.reminderSentAt || null;
+  }
+
   return nextPatch;
 };
 
@@ -94,6 +125,9 @@ const buildQueuedManualTodo = (todoId, record = {}, now) => ({
   recurrence: record.recurrence || null,
   kanbanColumnId: record.kanbanColumnId || null,
   kanbanPosition: Number.isFinite(Number(record.kanbanPosition)) ? Number(record.kanbanPosition) : 0,
+  remindAt: record.remindAt || '',
+  reminderTimezone: record.remindAt ? (record.reminderTimezone || '') : '',
+  reminderSentAt: record.reminderSentAt || '',
   createdAt: record.createdAt || now(),
   updatedAt: record.updatedAt || record.createdAt || now(),
   completedAt: record.completedAt || '',
@@ -113,6 +147,9 @@ const applyManualTodoLocalPatch = (todo, patch = {}) => ({
   kanbanPosition: Object.prototype.hasOwnProperty.call(patch, 'kanbanPosition')
     ? (Number.isFinite(Number(patch.kanbanPosition)) ? Number(patch.kanbanPosition) : 0)
     : todo.kanbanPosition,
+  remindAt: Object.prototype.hasOwnProperty.call(patch, 'remindAt') ? (patch.remindAt || '') : todo.remindAt,
+  reminderTimezone: Object.prototype.hasOwnProperty.call(patch, 'reminderTimezone') ? (patch.reminderTimezone || '') : todo.reminderTimezone,
+  reminderSentAt: Object.prototype.hasOwnProperty.call(patch, 'reminderSentAt') ? (patch.reminderSentAt || '') : todo.reminderSentAt,
   updatedAt: patch.updatedAt || todo.updatedAt,
   completedAt: Object.prototype.hasOwnProperty.call(patch, 'completedAt') ? (patch.completedAt || '') : todo.completedAt,
 });
@@ -184,7 +221,20 @@ export function useProjectTodos({
 
   const supportsManualTodosTableRef = useRef(true);
   const supportsExtendedManualTodoFieldsRef = useRef(true);
+  const supportsReminderManualTodoFieldsRef = useRef(true);
   const supportsAtomicRecurringRpcRef = useRef(true);
+  const applyManualTodoSchemaFallback = (error) => {
+    let changed = false;
+    if (supportsReminderManualTodoFieldsRef.current && isMissingSchemaFieldError(error, TASK_REMINDER_MANUAL_TODO_FIELDS)) {
+      supportsReminderManualTodoFieldsRef.current = false;
+      changed = true;
+    }
+    if (supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(error, EXTENDED_MANUAL_TODO_FIELDS)) {
+      supportsExtendedManualTodoFieldsRef.current = false;
+      changed = true;
+    }
+    return changed;
+  };
   const todoQueueRef = useRef([]);
   const syncingTodoQueueRef = useRef(false);
   const todoQueueRetryTimeoutRef = useRef(null);
@@ -213,23 +263,16 @@ export function useProjectTodos({
     let nextTodos = [];
 
     if (userId && supportsManualTodosTableRef.current) {
-      let selectClause = supportsExtendedManualTodoFieldsRef.current
-        ? MANUAL_TODO_SELECT
-        : LEGACY_MANUAL_TODO_SELECT;
-      let { data: todoRows, error: todoError } = await supabase
+      const readTodos = () => supabase
         .from('manual_todos')
-        .select(selectClause)
+        .select(getManualTodoSelect(supportsExtendedManualTodoFieldsRef.current, supportsReminderManualTodoFieldsRef.current))
         .eq('project_id', projectId)
         .order('created_at', { ascending: true });
+      let { data: todoRows, error: todoError } = await readTodos();
 
-      if (todoError && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(todoError, EXTENDED_MANUAL_TODO_FIELDS)) {
-        supportsExtendedManualTodoFieldsRef.current = false;
-        selectClause = LEGACY_MANUAL_TODO_SELECT;
-        ({ data: todoRows, error: todoError } = await supabase
-          .from('manual_todos')
-          .select(selectClause)
-          .eq('project_id', projectId)
-          .order('created_at', { ascending: true }));
+      for (let attempt = 0; attempt < 2 && todoError; attempt += 1) {
+        if (!applyManualTodoSchemaFallback(todoError)) break;
+        ({ data: todoRows, error: todoError } = await readTodos());
       }
 
       if (!todoError) {
@@ -342,36 +385,25 @@ export function useProjectTodos({
           }
 
           if (op.kind === 'create') {
-            let selectClause = supportsExtendedManualTodoFieldsRef.current
-              ? MANUAL_TODO_SELECT
-              : LEGACY_MANUAL_TODO_SELECT;
-            let insertPayload = buildManualTodoInsertPayload(
-              buildQueuedManualTodo(op.targetId, op.record, now),
-              userId,
-              supportsExtendedManualTodoFieldsRef.current
-            );
-            let { data, error } = await supabase
+            const runCreate = () => supabase
               .from('manual_todos')
-              .insert(insertPayload)
-              .select(selectClause)
-              .single();
-            if (!isQueueActive()) break;
-
-            if (error && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(error, EXTENDED_MANUAL_TODO_FIELDS)) {
-              supportsExtendedManualTodoFieldsRef.current = false;
-              selectClause = LEGACY_MANUAL_TODO_SELECT;
-              insertPayload = buildManualTodoInsertPayload(
+              .insert(buildManualTodoInsertPayload(
                 buildQueuedManualTodo(op.targetId, op.record, now),
                 userId,
-                false
-              );
-              ({ data, error } = await supabase
-                .from('manual_todos')
-                .insert(insertPayload)
-                .select(selectClause)
-                .single());
+                supportsExtendedManualTodoFieldsRef.current,
+                supportsReminderManualTodoFieldsRef.current,
+              ))
+              .select(getManualTodoSelect(supportsExtendedManualTodoFieldsRef.current, supportsReminderManualTodoFieldsRef.current))
+              .single();
+            let { data, error } = await runCreate();
+            if (!isQueueActive()) break;
+
+            for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+              if (!applyManualTodoSchemaFallback(error)) break;
+              ({ data, error } = await runCreate());
               if (!isQueueActive()) break;
             }
+            if (!isQueueActive()) break;
 
             if (error && isMissingRelationError(error, 'manual_todos')) {
               supportsManualTodosTableRef.current = false;
@@ -402,30 +434,25 @@ export function useProjectTodos({
           }
 
           if (op.kind === 'update') {
-            let selectClause = supportsExtendedManualTodoFieldsRef.current
-              ? MANUAL_TODO_SELECT
-              : LEGACY_MANUAL_TODO_SELECT;
-            let updatePayload = buildManualTodoUpdatePayload(op.patch, supportsExtendedManualTodoFieldsRef.current);
-            let { data, error } = await supabase
+            const runUpdate = () => supabase
               .from('manual_todos')
-              .update(updatePayload)
+              .update(buildManualTodoUpdatePayload(
+                op.patch,
+                supportsExtendedManualTodoFieldsRef.current,
+                supportsReminderManualTodoFieldsRef.current,
+              ))
               .eq('id', op.targetId)
-              .select(selectClause)
+              .select(getManualTodoSelect(supportsExtendedManualTodoFieldsRef.current, supportsReminderManualTodoFieldsRef.current))
               .single();
+            let { data, error } = await runUpdate();
             if (!isQueueActive()) break;
 
-            if (error && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(error, EXTENDED_MANUAL_TODO_FIELDS)) {
-              supportsExtendedManualTodoFieldsRef.current = false;
-              selectClause = LEGACY_MANUAL_TODO_SELECT;
-              updatePayload = buildManualTodoUpdatePayload(op.patch, false);
-              ({ data, error } = await supabase
-                .from('manual_todos')
-                .update(updatePayload)
-                .eq('id', op.targetId)
-                .select(selectClause)
-                .single());
+            for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+              if (!applyManualTodoSchemaFallback(error)) break;
+              ({ data, error } = await runUpdate());
               if (!isQueueActive()) break;
             }
+            if (!isQueueActive()) break;
 
             if (error && isMissingRelationError(error, 'manual_todos')) {
               supportsManualTodosTableRef.current = false;
@@ -484,30 +511,25 @@ export function useProjectTodos({
 
             if (!isQueueActive()) break;
 
-            let selectClause = supportsExtendedManualTodoFieldsRef.current
-              ? MANUAL_TODO_SELECT
-              : LEGACY_MANUAL_TODO_SELECT;
-            let updatePayload = buildManualTodoUpdatePayload(op.patch, supportsExtendedManualTodoFieldsRef.current);
-            let { data, error } = await supabase
+            const runRecurringParentUpdate = () => supabase
               .from('manual_todos')
-              .update(updatePayload)
+              .update(buildManualTodoUpdatePayload(
+                op.patch,
+                supportsExtendedManualTodoFieldsRef.current,
+                supportsReminderManualTodoFieldsRef.current,
+              ))
               .eq('id', op.targetId)
-              .select(selectClause)
+              .select(getManualTodoSelect(supportsExtendedManualTodoFieldsRef.current, supportsReminderManualTodoFieldsRef.current))
               .single();
+            let { data, error } = await runRecurringParentUpdate();
             if (!isQueueActive()) break;
 
-            if (error && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(error, EXTENDED_MANUAL_TODO_FIELDS)) {
-              supportsExtendedManualTodoFieldsRef.current = false;
-              selectClause = LEGACY_MANUAL_TODO_SELECT;
-              updatePayload = buildManualTodoUpdatePayload(op.patch, false);
-              ({ data, error } = await supabase
-                .from('manual_todos')
-                .update(updatePayload)
-                .eq('id', op.targetId)
-                .select(selectClause)
-                .single());
+            for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+              if (!applyManualTodoSchemaFallback(error)) break;
+              ({ data, error } = await runRecurringParentUpdate());
               if (!isQueueActive()) break;
             }
+            if (!isQueueActive()) break;
 
             if (error && isMissingRelationError(error, 'manual_todos')) {
               supportsManualTodosTableRef.current = false;
@@ -608,9 +630,13 @@ export function useProjectTodos({
       if (!userId || !supportsManualTodosTableRef.current || !/^[0-9a-f-]{36}$/i.test(operationId || '')) return null;
       const session = creationSession.current;
       const active = () => session.active && creationSession.current === session;
-      let select = `${supportsExtendedManualTodoFieldsRef.current ? MANUAL_TODO_SELECT : LEGACY_MANUAL_TODO_SELECT}, user_id`;
+      const selectWithOwner = () => `${getManualTodoSelect(supportsExtendedManualTodoFieldsRef.current, supportsReminderManualTodoFieldsRef.current)}, user_id`;
       const reconcile = async () => {
-        const result = await supabase.from('manual_todos').select(select).eq('id', operationId).eq('user_id', userId).maybeSingle();
+        let result = await supabase.from('manual_todos').select(selectWithOwner()).eq('id', operationId).eq('user_id', userId).maybeSingle();
+        for (let attempt = 0; attempt < 2 && result.error; attempt += 1) {
+          if (!applyManualTodoSchemaFallback(result.error)) break;
+          result = await supabase.from('manual_todos').select(selectWithOwner()).eq('id', operationId).eq('user_id', userId).maybeSingle();
+        }
         if (result.error) throw new Error('Unable to confirm this task. Your draft is kept; retry when connected.');
         return result.data;
       };
@@ -623,14 +649,25 @@ export function useProjectTodos({
       let row = await reconcile();
       if (!active()) return null;
       if (row) return publish(row);
-      let payload = { ...buildManualTodoInsertPayload(localTodoBase, userId, supportsExtendedManualTodoFieldsRef.current), id: operationId };
-      let result = await supabase.from('manual_todos').insert(payload).select(select).single();
+      const runConfirmedInsert = () => supabase
+        .from('manual_todos')
+        .insert({
+          ...buildManualTodoInsertPayload(
+            localTodoBase,
+            userId,
+            supportsExtendedManualTodoFieldsRef.current,
+            supportsReminderManualTodoFieldsRef.current,
+          ),
+          id: operationId,
+        })
+        .select(selectWithOwner())
+        .single();
+      let result = await runConfirmedInsert();
       if (!active()) return null;
-      if (result.error && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(result.error, EXTENDED_MANUAL_TODO_FIELDS)) {
-        supportsExtendedManualTodoFieldsRef.current = false;
-        select = `${LEGACY_MANUAL_TODO_SELECT}, user_id`;
-        payload = { ...buildManualTodoInsertPayload(localTodoBase, userId, false), id: operationId };
-        result = await supabase.from('manual_todos').insert(payload).select(select).single();
+      for (let attempt = 0; attempt < 2 && result.error; attempt += 1) {
+        if (!applyManualTodoSchemaFallback(result.error)) break;
+        result = await runConfirmedInsert();
+        if (!active()) return null;
       }
       if (!active()) return null;
       if (!result.error && result.data) return publish(result.data);
@@ -664,6 +701,9 @@ export function useProjectTodos({
         recurrence: localTodo.recurrence,
         kanbanColumnId: localTodo.kanbanColumnId,
         kanbanPosition: localTodo.kanbanPosition,
+        remindAt: localTodo.remindAt,
+        reminderTimezone: localTodo.reminderTimezone,
+        reminderSentAt: localTodo.reminderSentAt,
         createdAt: localTodo.createdAt,
         updatedAt: localTodo.updatedAt,
         completedAt: localTodo.completedAt,
@@ -672,25 +712,21 @@ export function useProjectTodos({
       return localTodo;
     }
 
-    let selectClause = supportsExtendedManualTodoFieldsRef.current
-      ? MANUAL_TODO_SELECT
-      : LEGACY_MANUAL_TODO_SELECT;
-    let insertPayload = buildManualTodoInsertPayload(localTodoBase, userId, supportsExtendedManualTodoFieldsRef.current);
-    let { data, error } = await supabase
+    const runInsert = () => supabase
       .from('manual_todos')
-      .insert(insertPayload)
-      .select(selectClause)
+      .insert(buildManualTodoInsertPayload(
+        localTodoBase,
+        userId,
+        supportsExtendedManualTodoFieldsRef.current,
+        supportsReminderManualTodoFieldsRef.current,
+      ))
+      .select(getManualTodoSelect(supportsExtendedManualTodoFieldsRef.current, supportsReminderManualTodoFieldsRef.current))
       .single();
+    let { data, error } = await runInsert();
 
-    if (error && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(error, EXTENDED_MANUAL_TODO_FIELDS)) {
-      supportsExtendedManualTodoFieldsRef.current = false;
-      selectClause = LEGACY_MANUAL_TODO_SELECT;
-      insertPayload = buildManualTodoInsertPayload(localTodoBase, userId, false);
-      ({ data, error } = await supabase
-        .from('manual_todos')
-        .insert(insertPayload)
-        .select(selectClause)
-        .single());
+    for (let attempt = 0; attempt < 2 && error; attempt += 1) {
+      if (!applyManualTodoSchemaFallback(error)) break;
+      ({ data, error } = await runInsert());
     }
 
     if (!error && data) {
@@ -726,6 +762,9 @@ export function useProjectTodos({
       recurrence: localTodo.recurrence,
       kanbanColumnId: localTodo.kanbanColumnId,
       kanbanPosition: localTodo.kanbanPosition,
+      remindAt: localTodo.remindAt,
+      reminderTimezone: localTodo.reminderTimezone,
+      reminderSentAt: localTodo.reminderSentAt,
       createdAt: localTodo.createdAt,
       updatedAt: localTodo.updatedAt,
       completedAt: localTodo.completedAt,
@@ -782,6 +821,11 @@ export function useProjectTodos({
       queuePatch.kanbanColumnId = localUpdated.kanbanColumnId;
       queuePatch.kanbanPosition = localUpdated.kanbanPosition;
     }
+    if (key === 'remindAt' || key === 'reminder') {
+      queuePatch.remindAt = localUpdated.remindAt || '';
+      queuePatch.reminderTimezone = localUpdated.remindAt ? (localUpdated.reminderTimezone || '') : '';
+      queuePatch.reminderSentAt = localUpdated.reminderSentAt || '';
+    }
     if (key === 'status') {
       queuePatch.status = localUpdated.status;
       queuePatch.completedAt = localUpdated.completedAt || '';
@@ -817,6 +861,9 @@ export function useProjectTodos({
               recurrence: queuedFollowUp.recurrence,
               kanbanColumnId: queuedFollowUp.kanbanColumnId,
               kanbanPosition: queuedFollowUp.kanbanPosition,
+              remindAt: queuedFollowUp.remindAt,
+              reminderTimezone: queuedFollowUp.reminderTimezone,
+              reminderSentAt: queuedFollowUp.reminderSentAt,
               createdAt: queuedFollowUp.createdAt,
               updatedAt: queuedFollowUp.updatedAt,
               completedAt: queuedFollowUp.completedAt,
@@ -886,31 +933,36 @@ export function useProjectTodos({
       ts,
     });
 
-    let selectClause = supportsExtendedManualTodoFieldsRef.current
-      ? MANUAL_TODO_SELECT
-      : LEGACY_MANUAL_TODO_SELECT;
-    let updatePayload = patch;
-    if (key === 'projectId' && !supportsExtendedManualTodoFieldsRef.current) {
-      updatePayload = { ...patch };
-      delete updatePayload.kanban_column_id;
-    }
-    const saveUpdate = (payload, fields) => {
-      let query = supabase.from('manual_todos').update(payload).eq('id', todoId);
+    const runSaveUpdate = () => {
+      const selectClause = getManualTodoSelect(
+        supportsExtendedManualTodoFieldsRef.current,
+        supportsReminderManualTodoFieldsRef.current,
+      );
+      const updatePayload = { ...patch };
+      if (!supportsExtendedManualTodoFieldsRef.current) {
+        delete updatePayload.description;
+        delete updatePayload.kanban_column_id;
+        delete updatePayload.kanban_position;
+      }
+      if (!supportsReminderManualTodoFieldsRef.current) {
+        delete updatePayload.remind_at;
+        delete updatePayload.reminder_timezone;
+        delete updatePayload.reminder_sent_at;
+      }
+      let query = supabase.from('manual_todos').update(updatePayload).eq('id', todoId);
       if (requireConfirmation && key === 'projectId') {
         query = todo.projectId ? query.eq('project_id', todo.projectId) : query.is('project_id', null);
         if (todo.updatedAt) query = query.eq('updated_at', todo.updatedAt);
       }
-      return query.select(fields).single();
+      return query.select(selectClause).single();
     };
-    let { data: updatedRow, error: updateError } = await saveUpdate(updatePayload, selectClause);
+    let { data: updatedRow, error: updateError } = await runSaveUpdate();
     if (!isCurrent()) return null;
 
-    if (updateError && supportsExtendedManualTodoFieldsRef.current && isMissingSchemaFieldError(updateError, EXTENDED_MANUAL_TODO_FIELDS)) {
-      supportsExtendedManualTodoFieldsRef.current = false;
+    for (let attempt = 0; attempt < 2 && updateError; attempt += 1) {
+      if (!applyManualTodoSchemaFallback(updateError)) break;
       if (!isCurrent()) return null;
-      selectClause = LEGACY_MANUAL_TODO_SELECT;
-      updatePayload = buildManualTodoUpdatePayload(queuePatch, false);
-      ({ data: updatedRow, error: updateError } = await saveUpdate(updatePayload, selectClause));
+      ({ data: updatedRow, error: updateError } = await runSaveUpdate());
       if (!isCurrent()) return null;
     }
 

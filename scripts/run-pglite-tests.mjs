@@ -22,6 +22,7 @@ export const DEFAULT_PGLITE_TESTS = [
   'scripts/investigations/invite-project-member-verified-sql.test.mjs',
   'scripts/investigations/organizations-rls.test.mjs',
   'scripts/investigations/account-deletion.test.mjs',
+  'scripts/investigations/task-reminders-sql.test.mjs',
 ];
 
 export function getDefaultPgliteCacheDir(env = process.env) {
