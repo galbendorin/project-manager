@@ -48,7 +48,7 @@ function fixture({ path = '/shopping', pending = true, activation = Promise.reso
     hasPendingServiceWorker: () => pending, activatePendingServiceWorker: () => activation,
     getFeatureByRoute: () => null, canAccessItilQuiz: () => false, hasPendingFinanceInvitation: () => false,
     saveLastAppPath() {}, clearLastProject() {}, saveLastProject() {}, loadLastProject: () => project,
-    isHouseholdToolPath: value => ['/shopping', '/meals', '/baby', '/habits', '/weight'].includes(value),
+    isHouseholdToolPath: value => ['/shopping', '/meals', '/baby', '/habits', '/weight', '/life'].includes(value),
   });
   return {
     render() { cursor = 0; return renderApp(); },

@@ -8,6 +8,7 @@ export const coveredTables = `baby_feed_entries baby_nappy_entries baby_profiles
 finance_actual_entries finance_balance_snapshots finance_budget_items finance_categories finance_goals
 finance_household_members finance_month_reconciliation_lines finance_month_reconciliations finance_mortgages
 finance_profiles finance_scenario_changes finance_scenarios habit_entries habit_items habit_reminders
+life_goals life_inbox_items life_pillars life_profiles life_task_links
 manual_todos meal_library_ingredients meal_library_meals meal_plan_entries meal_plan_grocery_batches
 meal_plan_weeks profiles project_member_invites project_members projects shopping_contribution_intents
 shopping_contributions shopping_list_operation_receipts task_board_cards task_board_columns
@@ -48,6 +49,10 @@ export function scopeFor(table) {
     if (cols.has(col)) return `${identifier(col)} IN ${projects}${cols.has('user_id') ? ` OR (${identifier(col)} IS NULL AND user_id = (SELECT owner_id FROM scope))` : ''}`;
   }
   if (table.name === 'finance_household_members') return 'owner_user_id = (SELECT owner_id FROM scope)';
+  if (table.name === 'life_pillars') return `user_id = (SELECT owner_id FROM scope) AND (linked_project_id IS NULL OR linked_project_id IN ${projects})`;
+  if (table.name === 'life_goals') return 'user_id = (SELECT owner_id FROM scope) AND pillar_id IN (SELECT id FROM selected_life_pillars)';
+  if (table.name === 'life_task_links') return 'user_id = (SELECT owner_id FROM scope) AND pillar_id IN (SELECT id FROM selected_life_pillars) AND todo_id IN (SELECT id FROM selected_manual_todos) AND (goal_id IS NULL OR goal_id IN (SELECT id FROM selected_life_goals))';
+  if (table.name === 'life_inbox_items') return 'user_id = (SELECT owner_id FROM scope) AND (pillar_id IS NULL OR pillar_id IN (SELECT id FROM selected_life_pillars)) AND (promoted_todo_id IS NULL OR promoted_todo_id IN (SELECT id FROM selected_manual_todos))';
   if (cols.has('user_id')) return 'user_id = (SELECT owner_id FROM scope)';
   throw new Error(`No approved household scope for ${table.name}`);
 }
@@ -77,12 +82,18 @@ payload AS (SELECT n.name, count(r.j) AS count,
  coalesce(jsonb_agg(r.j ORDER BY r.j::text COLLATE "C") FILTER (WHERE r.j IS NOT NULL), '[]'::jsonb)::text AS rows_json,
  encode(sha256(convert_to(coalesce(string_agg(r.j::text,E'\\n' ORDER BY r.j::text COLLATE "C"),''),'UTF8')),'hex') AS sha256
  FROM table_names n LEFT JOIN export_rows r ON r.name=n.name GROUP BY n.name)
-SELECT jsonb_build_object('format','pmw-household-v3','exported_at',now(),'owner_id',(SELECT owner_id FROM scope),
+SELECT jsonb_build_object('format','pmw-household-v4','exported_at',now(),'owner_id',(SELECT owner_id FROM scope),
  'scope_gaps',jsonb_build_object('timesheet_entries_outside_owned_projects',
  (SELECT count(*) FROM public.weekly_timesheet_entries e JOIN public.weekly_timesheets w ON w.id=e.timesheet_id
  WHERE w.user_id=(SELECT owner_id FROM scope) AND e.project_id NOT IN (SELECT id FROM selected_projects)),
  'matrix_preferences_outside_owned_scope',(SELECT count(*) FROM public.task_eisenhower_preferences m
- WHERE m.user_id=(SELECT owner_id FROM scope) AND m.id NOT IN (SELECT id FROM selected_task_eisenhower_preferences))),
+ WHERE m.user_id=(SELECT owner_id FROM scope) AND m.id NOT IN (SELECT id FROM selected_task_eisenhower_preferences)),
+ 'life_records_outside_owned_scope',(
+   (SELECT count(*) FROM public.life_pillars lp WHERE lp.user_id=(SELECT owner_id FROM scope) AND lp.id NOT IN (SELECT id FROM selected_life_pillars))
+   + (SELECT count(*) FROM public.life_goals lg WHERE lg.user_id=(SELECT owner_id FROM scope) AND lg.id NOT IN (SELECT id FROM selected_life_goals))
+   + (SELECT count(*) FROM public.life_task_links ltl WHERE ltl.user_id=(SELECT owner_id FROM scope) AND ltl.todo_id NOT IN (SELECT todo_id FROM selected_life_task_links))
+   + (SELECT count(*) FROM public.life_inbox_items li WHERE li.user_id=(SELECT owner_id FROM scope) AND li.id NOT IN (SELECT id FROM selected_life_inbox_items))
+ )),
  'schema',(${inventoryQuery}),
  'excluded_tables',to_jsonb(ARRAY[${excludedTables.map(t=>`'${t}'`).join(',')}]),
  'tables',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.name) FROM payload p)) AS household_backup;

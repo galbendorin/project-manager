@@ -24,6 +24,7 @@ export const DEFAULT_PGLITE_TESTS = [
   'scripts/investigations/account-deletion.test.mjs',
   'scripts/investigations/task-reminders-sql.test.mjs',
   'scripts/investigations/personal-access-tokens-sql.test.mjs',
+  'scripts/investigations/life-plan-sql.test.mjs',
 ];
 
 export function getDefaultPgliteCacheDir(env = process.env) {

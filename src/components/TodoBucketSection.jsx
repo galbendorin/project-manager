@@ -4,6 +4,7 @@ import { formatDate } from '../utils/helpers';
 import { IconArrowDown, IconArrowUp } from './Icons';
 import TaskRecurrenceIndicator from './TaskRecurrenceIndicator';
 import TaskReminderBadge from './TaskReminderBadge';
+import TaskLifePillarBadge from './TaskLifePillarBadge';
 import TaskChecklistBadge from './TaskChecklistBadge';
 
 const CompletionTickButton = ({ checked, onClick, label }) => (
@@ -194,6 +195,7 @@ const TodoListCard = ({
               {todo.dueDate ? <span className={bucketKey === 'overdue' ? 'task-overdue' : ''}>{formatDate(todo.dueDate)}{bucketKey === 'overdue' ? ' · Overdue' : ''}</span> : null}
               <TaskRecurrenceIndicator recurrence={todo.recurrence} />
               <TaskReminderBadge todo={todo} />
+              <TaskLifePillarBadge todo={todo} />
               <TaskChecklistBadge compact summary={getChecklistSummary?.(todo)} />
             </div>
           </button>

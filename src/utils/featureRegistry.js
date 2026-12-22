@@ -78,10 +78,19 @@ export const APP_FEATURES = [
     surface: 'household',
     homeTitle: 'Track weight',
   },
+  {
+    id: 'life-plan',
+    label: 'Life Plan',
+    route: '/life',
+    access: FEATURE_ACCESS.household,
+    surface: 'household',
+    homeTitle: 'Plan life & goals',
+  },
 ];
 
 export const PROJECT_HOME_LAUNCH_FEATURE_IDS = [
   'financial-planner',
+  'life-plan',
   'meal-planner',
   'shopping-list',
   'baby',

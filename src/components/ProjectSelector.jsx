@@ -56,7 +56,7 @@ const getFriendlyProjectCreateErrorMessage = (error) => {
   return getProjectCreationErrorMessage(error);
 };
 
-const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHabits, onOpenItilQuiz, onOpenMeals, onOpenTrack, onOpenShopping, onOpenWeight, accentTheme, onAccentThemeChange }) => {
+const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHabits, onOpenItilQuiz, onOpenLifePlan, onOpenMeals, onOpenTrack, onOpenShopping, onOpenWeight, accentTheme, onAccentThemeChange }) => {
   const { user, signOut } = useAuth();
   const {
     canCreateProject,
@@ -106,10 +106,11 @@ const ProjectSelector = ({ onSelectProject, onOpenBaby, onOpenFinance, onOpenHab
     baby: onOpenBaby,
     habits: onOpenHabits,
     weight: onOpenWeight,
+    'life-plan': onOpenLifePlan,
     'itil-quiz': onOpenItilQuiz,
     'financial-planner': onOpenFinance,
     timesheets: onOpenTrack,
-  }), [onOpenBaby, onOpenFinance, onOpenHabits, onOpenItilQuiz, onOpenMeals, onOpenShopping, onOpenTrack, onOpenWeight]);
+  }), [onOpenBaby, onOpenFinance, onOpenHabits, onOpenItilQuiz, onOpenLifePlan, onOpenMeals, onOpenShopping, onOpenTrack, onOpenWeight]);
 
   const createProjectRecord = useCallback(async (payload, includeIsDemo = supportsIsDemoRef.current) => {
     const snapshot = {

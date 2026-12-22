@@ -341,8 +341,8 @@ test('encrypted project backup bundle decrypts, passes checksum verification, an
   }
 });
 
-test('WORKSPACE_BACKUP_TABLES covers all 39 readable non-project workspace tables', () => {
-  assert.equal(WORKSPACE_BACKUP_TABLES.length, 39);
+test('WORKSPACE_BACKUP_TABLES covers all 44 readable non-project workspace tables', () => {
+  assert.equal(WORKSPACE_BACKUP_TABLES.length, 44);
   assert.equal(WORKSPACE_BACKUP_TABLES.includes('projects'), false);
   for (const skipped of SERVER_ONLY_SKIPPED_TABLES) {
     assert.equal(WORKSPACE_BACKUP_TABLES.includes(skipped), false);
@@ -362,6 +362,11 @@ test('WORKSPACE_BACKUP_TABLES covers all 39 readable non-project workspace table
     'finance_budget_items',
     'profiles',
     'project_members',
+    'life_profiles',
+    'life_pillars',
+    'life_goals',
+    'life_task_links',
+    'life_inbox_items',
   ]) {
     assert.equal(WORKSPACE_BACKUP_TABLES.includes(expectedTable), true);
   }

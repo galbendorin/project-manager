@@ -24,6 +24,7 @@ export const AUTHENTICATED_TOOL_ROUTES = [
   { route: '/baby', id: 'baby', access: 'household', loadingLabel: 'Loading Baby...', waitsForPlan: true },
   { route: '/habits', id: 'habits', access: 'household', loadingLabel: 'Loading Habits...', waitsForPlan: true },
   { route: '/weight', id: 'weight', access: 'household', loadingLabel: 'Loading Weight Tracker...', waitsForPlan: true },
+  { route: '/life', id: 'life-plan', access: 'household', loadingLabel: 'Loading Life Plan...', waitsForPlan: true },
 ];
 
 export const getPublicRoute = (path = '/') => {

@@ -2,10 +2,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { coveredTables, identifier, columnType } from './household-backup.mjs';
 
+const LIFE_TABLES = new Set(['life_goals', 'life_inbox_items', 'life_pillars', 'life_profiles', 'life_task_links']);
+
 export function unwrapBackup(value) {
   const result = Array.isArray(value) ? value[0]?.household_backup : value;
   const backup = typeof result === 'string' ? JSON.parse(result) : result;
-  if (!['pmw-household-v1','pmw-household-v2','pmw-household-v3'].includes(backup?.format) || !Array.isArray(backup.schema) || !Array.isArray(backup.tables)) throw new Error('Unsupported household backup');
+  if (!['pmw-household-v1','pmw-household-v2','pmw-household-v3','pmw-household-v4'].includes(backup?.format) || !Array.isArray(backup.schema) || !Array.isArray(backup.tables)) throw new Error('Unsupported household backup');
   return backup;
 }
 
@@ -13,8 +15,11 @@ export async function verifyBackup(value, createDatabase) {
   const backup = unwrapBackup(value);
   if (backup.scope_gaps?.timesheet_entries_outside_owned_projects !== 0) throw new Error('Incomplete timesheet scope; review shared-project coverage before restoring');
   if (backup.format!=='pmw-household-v1' && backup.scope_gaps?.matrix_preferences_outside_owned_scope !== 0) throw new Error('Incomplete matrix preference scope; review shared-project coverage before restoring');
-  const requiredTables=coveredTables.filter(name => (backup.format==='pmw-household-v3' || name!=='baby_sleep_entries')
-    && (backup.format!=='pmw-household-v1' || name!=='task_eisenhower_preferences'));
+  if (backup.format === 'pmw-household-v4' && backup.scope_gaps?.life_records_outside_owned_scope !== 0) throw new Error('Incomplete life plan scope; review shared or organisation links before restoring');
+  const requiredTables = coveredTables.filter(name =>
+    (backup.format === 'pmw-household-v4' || !LIFE_TABLES.has(name))
+    && (['pmw-household-v3', 'pmw-household-v4'].includes(backup.format) || name !== 'baby_sleep_entries')
+    && (backup.format !== 'pmw-household-v1' || name !== 'task_eisenhower_preferences'));
   const expected = [...requiredTables, 'identity_stubs'];
   if (backup.tables.length !== expected.length || new Set(backup.tables.map(t=>t.name)).size !== expected.length || expected.some(n=>!backup.tables.some(t=>t.name===n))) throw new Error('Incomplete or duplicate table manifest');
   const schema = requiredTables.map(name => {

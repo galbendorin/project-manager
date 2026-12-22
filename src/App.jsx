@@ -46,6 +46,7 @@ const AuthenticatedMealPlannerShell = lazy(() => import('./components/Authentica
 const AuthenticatedBabyShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedBabyShell })));
 const AuthenticatedHabitsShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedHabitsShell })));
 const AuthenticatedWeightShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedWeightShell })));
+const AuthenticatedLifePlanShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedLifePlanShell })));
 const AuthenticatedItilQuizShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedItilQuizShell })));
 const AuthenticatedFinancePlannerShell = lazy(() => import('./components/AuthenticatedToolShells').then((module) => ({ default: module.AuthenticatedFinancePlannerShell })));
 
@@ -58,6 +59,7 @@ const TOOL_SHELL_BY_ID = {
   baby: AuthenticatedBabyShell,
   habits: AuthenticatedHabitsShell,
   weight: AuthenticatedWeightShell,
+  'life-plan': AuthenticatedLifePlanShell,
 };
 
 const getInitialAppPath = () => {
@@ -454,6 +456,7 @@ function App() {
           onOpenBaby={() => householdToolsEnabled && navigateToPath('/baby')}
           onOpenHabits={() => householdToolsEnabled && navigateToPath('/habits')}
           onOpenWeight={() => householdToolsEnabled && navigateToPath('/weight')}
+          onOpenLifePlan={() => householdToolsEnabled && navigateToPath('/life')}
           onOpenItilQuiz={() => canUseItilQuiz && navigateToPath('/itil-quiz')}
           onOpenFinance={() => canUseFinancePlanner && navigateToPath('/finance')}
           accentTheme={accentTheme}
