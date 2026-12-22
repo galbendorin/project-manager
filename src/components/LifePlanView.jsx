@@ -3,16 +3,20 @@ import { useLifePlanData } from '../hooks/useLifePlanData';
 import {
   buildYearlyDoneSummary,
   computeMonthlyCoverage,
+  formatPlanMonthLabel,
   getCurrentYearMonth,
+  getUnfinishedLinksForMonth,
   shiftYearMonth,
 } from '../utils/lifePlan';
 import LifeStrategyBoard from './life/LifeStrategyBoard';
+import LifeKaizenInboxView from './life/LifeKaizenInboxView';
 import LifeMonthlyPlanView from './life/LifeMonthlyPlanView';
 import LifeYearlyDoneWall from './life/LifeYearlyDoneWall';
 import LifePillarEditorModal from './life/LifePillarEditorModal';
 
 const TABS = [
   { id: 'strategy', label: 'Strategy Board' },
+  { id: 'inbox', label: 'Kaizen Inbox' },
   { id: 'monthly', label: 'Monthly Plan' },
   { id: 'done', label: 'Yearly Done Wall' },
 ];
@@ -28,8 +32,35 @@ export default function LifePlanView({ currentUserId, onGoToProjects }) {
 
   const life = useLifePlanData({ currentUserId });
 
+  const prevYm = useMemo(
+    () => shiftYearMonth(selectedYear, selectedMonth, -1),
+    [selectedMonth, selectedYear],
+  );
+
   const monthCoverage = useMemo(
     () => computeMonthlyCoverage({
+      pillars: life.pillars,
+      links: life.taskLinks,
+      todosById: life.todosById,
+      year: selectedYear,
+      month: selectedMonth,
+    }),
+    [life.pillars, life.taskLinks, life.todosById, selectedMonth, selectedYear],
+  );
+
+  const previousMonthUnfinished = useMemo(
+    () => getUnfinishedLinksForMonth({
+      pillars: life.pillars,
+      links: life.taskLinks,
+      todosById: life.todosById,
+      year: prevYm.year,
+      month: prevYm.month,
+    }),
+    [life.pillars, life.taskLinks, life.todosById, prevYm.month, prevYm.year],
+  );
+
+  const currentMonthUnfinished = useMemo(
+    () => getUnfinishedLinksForMonth({
       pillars: life.pillars,
       links: life.taskLinks,
       todosById: life.todosById,
@@ -111,6 +142,7 @@ export default function LifePlanView({ currentUserId, onGoToProjects }) {
         <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Life Plan views">
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
+            const showInboxCount = tab.id === 'inbox' && life.openInboxItems.length > 0;
             return (
               <button
                 key={tab.id}
@@ -118,13 +150,22 @@ export default function LifePlanView({ currentUserId, onGoToProjects }) {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-h-[44px] rounded-xl px-3.5 text-xs font-semibold transition sm:text-sm ${
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition sm:text-sm ${
                   active
                     ? 'bg-indigo-700 text-white shadow-sm'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                {showInboxCount ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                      active ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-800'
+                    }`}
+                  >
+                    {life.openInboxItems.length}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -183,6 +224,28 @@ export default function LifePlanView({ currentUserId, onGoToProjects }) {
         />
       ) : null}
 
+      {activeTab === 'inbox' ? (
+        <LifeKaizenInboxView
+          profile={life.profile}
+          pillars={life.activePillars}
+          pillarsById={life.pillarsById}
+          goals={life.goals}
+          projects={life.projects}
+          openInboxItems={life.openInboxItems}
+          droppedInboxItems={life.droppedInboxItems}
+          promotedInboxItems={life.promotedInboxItems}
+          defaultYear={selectedYear}
+          defaultMonth={selectedMonth}
+          saving={life.saving}
+          onCreateItem={life.createInboxItem}
+          onUpdateItem={life.updateInboxItem}
+          onDropItem={life.dropInboxItem}
+          onRestoreItem={life.restoreInboxItem}
+          onDeleteItem={life.deleteInboxItem}
+          onPromoteItem={life.promoteInboxItem}
+        />
+      ) : null}
+
       {activeTab === 'monthly' ? (
         <LifeMonthlyPlanView
           year={selectedYear}
@@ -194,11 +257,19 @@ export default function LifePlanView({ currentUserId, onGoToProjects }) {
           todos={life.todos}
           linkedTodoIds={life.linkedTodoIds}
           shoppingProjectIds={life.shoppingProjectIds}
+          kaizenLanes={life.profile.kaizenLanes}
+          previousMonthYear={prevYm.year}
+          previousMonth={prevYm.month}
+          previousMonthLabel={formatPlanMonthLabel(prevYm.year, prevYm.month)}
+          previousMonthUnfinished={previousMonthUnfinished}
+          currentMonthUnfinished={currentMonthUnfinished}
           focusedPillarId={focusedPillarId}
           saving={life.saving}
           onChangeMonth={handleChangeMonth}
           onSelectTodayMonth={handleSelectTodayMonth}
           onFocusPillar={setFocusedPillarId}
+          onSaveKaizenLanes={life.saveKaizenLanes}
+          onRolloverTasks={life.rolloverMonthTasks}
           onCreateTask={life.createLifeTask}
           onLinkTask={life.linkExistingTask}
           onUpdateLink={life.updateLifeTaskLink}

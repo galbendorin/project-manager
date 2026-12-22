@@ -30,7 +30,7 @@ const formatShortDate = (value) => {
   }
 };
 
-export default function AccountApiTokensPanel({ userId, isOnline }) {
+export default function AccountApiTokensPanel({ userId, isOnline, householdToolsEnabled = false }) {
   const [tokens, setTokens] = useState([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
@@ -316,6 +316,11 @@ export default function AccountApiTokensPanel({ userId, isOnline }) {
             </button>
           </div>
           <p className="text-[11px] text-slate-500">Try saying: “Call dentist tomorrow at 9:30” or “Check invoice in 2 hours”.</p>
+          {householdToolsEnabled ? (
+            <p className="text-[11px] text-slate-500">
+              Life Plan: end with <code>#Health</code> or <code>pillar: Personal Growth</code> to link directly, or add <code>&quot;captureToLifeInbox&quot;: true</code> to send it to your Kaizen Inbox.
+            </p>
+          ) : null}
         </div>
       </details>
 
@@ -336,6 +341,11 @@ export default function AccountApiTokensPanel({ userId, isOnline }) {
           <p className="text-[11px] text-slate-500">
             Exposes narrow typed tools: <code>list_projects</code>, <code>list_tasks</code>, <code>create_task</code>, and <code>complete_task</code>. Note: Google&apos;s consumer Gemini app custom MCP menu is currently US-only; use Gemini CLI, Claude, ChatGPT, or the iPhone Shortcut in the UK.
           </p>
+          {householdToolsEnabled ? (
+            <p className="text-[11px] text-slate-500">
+              Life Plan tools: also exposes <code>list_life_pillars</code>, <code>capture_life_inbox</code>, and optional <code>lifePillarName</code> on <code>create_task</code>.
+            </p>
+          ) : null}
         </div>
       </details>
     </div>

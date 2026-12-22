@@ -148,3 +148,42 @@ export const parseQuickCaptureText = (rawText = '', {
     reminderTimezone: '',
   };
 };
+
+/**
+ * Extracts an optional Life Pillar hint from quick-capture text without changing
+ * the return shape of parseQuickCaptureText.
+ */
+export const extractQuickCapturePillarTag = (rawText = '') => {
+  const original = String(rawText || '').trim().replace(/\s+/g, ' ');
+  if (!original) {
+    return { text: '', pillarHint: '', explicitSyntax: '' };
+  }
+
+  const prefixMatch = original.match(/(?:^|\s)pillar:\s*([A-Za-z][A-Za-z0-9 &_-]{0,49})$/i);
+  if (prefixMatch) {
+    const stripped = original.slice(0, prefixMatch.index).trim().replace(/\s+/g, ' ');
+    return {
+      text: stripped,
+      pillarHint: prefixMatch[1].trim(),
+      explicitSyntax: 'pillar_prefix',
+    };
+  }
+
+  const hashMatch = original.match(/(?:^|\s)#([A-Za-z][A-Za-z0-9_-]{0,40})(?=\s|$)/);
+  if (hashMatch) {
+    const stripped = (
+      `${original.slice(0, hashMatch.index)} ${original.slice(hashMatch.index + hashMatch[0].length)}`
+    ).trim().replace(/\s+/g, ' ');
+    return {
+      text: stripped,
+      pillarHint: hashMatch[1].trim(),
+      explicitSyntax: 'hashtag',
+    };
+  }
+
+  return {
+    text: original,
+    pillarHint: '',
+    explicitSyntax: '',
+  };
+};
