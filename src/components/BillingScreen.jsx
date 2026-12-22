@@ -24,7 +24,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
   const isOnline = useOnlineStatus();
   const { user } = useAuth();
   const userId = user?.id;
-  const { userProfile, effectivePlan, isAdmin } = usePlan('personal');
+  const { userProfile, effectivePlan, isAdmin, householdToolsEnabled } = usePlan('personal');
 
   useEffect(() => () => {
     exportRequest.current?.abort();
@@ -361,7 +361,7 @@ export default function BillingScreen({ onClose, onOpenPricing }) {
           <div id="account-api-tokens-panel">
             {showTokens && userId && (
               <Suspense fallback={<p role="status" className="mt-2 text-sm text-slate-600">Loading API tokens…</p>}>
-                <AccountApiTokensPanel key={userId} userId={userId} isOnline={isOnline} />
+                <AccountApiTokensPanel key={userId} userId={userId} isOnline={isOnline} householdToolsEnabled={householdToolsEnabled} />
               </Suspense>
             )}
           </div>

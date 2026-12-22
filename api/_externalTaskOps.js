@@ -1,14 +1,24 @@
 import {
   DEFAULT_TASK_REMINDER_TIMEZONE,
   buildReminderIsoFromLocalInputs,
+  parseReminderDateTimeInputs,
   resolveReminderTimeZone,
 } from '../src/utils/taskReminders.js';
+import { canAccessHouseholdTools } from '../src/utils/planAccess.js';
+import {
+  DEFAULT_KAIZEN_LANES,
+  buildLifePillarTodoMeta,
+  getCurrentYearMonth,
+  matchLifePillarByNameOrId,
+  normalizeKaizenLanes,
+} from '../src/utils/lifePlan.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const VALID_RECURRENCE_TYPES = new Set(['weekdays', 'weekly', 'monthly', 'yearly']);
 const WRITABLE_ORG_ROLES = new Set(['owner', 'admin', 'member']);
 const WRITABLE_PROJECT_ROLES = new Set(['owner', 'admin', 'editor', 'member']);
+const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205']);
 
 const isShoppingListProjectName = (name = '') => String(name || '').trim().toLowerCase() === 'shopping list';
 
@@ -255,8 +265,232 @@ export const listExternalTasks = async (supabase, userId, {
   };
 };
 
-export const createExternalTask = async (supabase, userId, input = {}, { via = 'quick-capture' } = {}) => {
-  const title = String(input.title || '').trim();
+export const canUserAccessLifePlan = async (supabase, userId) => {
+  if (!supabase || !userId) return false;
+  try {
+    const profileRes = await supabase
+      .from('user_profiles')
+      .select('id, household_tools_enabled, is_admin, is_platform_admin')
+      .eq('id', userId)
+      .maybeSingle();
+    if (!profileRes.error && canAccessHouseholdTools(profileRes.data)) {
+      return true;
+    }
+  } catch {
+    // Fall through to life_pillars existence check.
+  }
+
+  try {
+    const pillarsRes = await supabase
+      .from('life_pillars')
+      .select('id')
+      .eq('user_id', userId)
+      .limit(1);
+    if (pillarsRes.error) {
+      if (MISSING_TABLE_CODES.has(pillarsRes.error.code)) return false;
+      return false;
+    }
+    return Array.isArray(pillarsRes.data) && pillarsRes.data.length > 0;
+  } catch {
+    return false;
+  }
+};
+
+const loadActiveLifePillars = async (supabase, userId) => {
+  const { data, error } = await supabase
+    .from('life_pillars')
+    .select('id, user_id, name, color, cadence, linked_project_id, sort_order, archived_at')
+    .eq('user_id', userId)
+    .is('archived_at', null)
+    .order('sort_order', { ascending: true });
+  if (error) {
+    if (MISSING_TABLE_CODES.has(error.code)) {
+      return { ok: false, status: 503, error: 'Life Plan schema is not yet available.' };
+    }
+    return { ok: false, status: 500, error: 'Unable to load Life Plan pillars.' };
+  }
+  return { ok: true, pillars: data || [] };
+};
+
+const loadLifeProfileSummary = async (supabase, userId) => {
+  const { data, error } = await supabase
+    .from('life_profiles')
+    .select('mission, vision, kaizen_lanes')
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (error) {
+    return { mission: '', vision: '', kaizenLanes: [...DEFAULT_KAIZEN_LANES] };
+  }
+  return {
+    mission: data?.mission || '',
+    vision: data?.vision || '',
+    kaizenLanes: normalizeKaizenLanes(data?.kaizen_lanes),
+  };
+};
+
+export const listExternalLifePillars = async (supabase, userId) => {
+  const allowed = await canUserAccessLifePlan(supabase, userId);
+  if (!allowed) {
+    return { ok: false, status: 403, error: 'Life Plan is not enabled for this account.' };
+  }
+
+  const [pillarsRes, profile] = await Promise.all([
+    loadActiveLifePillars(supabase, userId),
+    loadLifeProfileSummary(supabase, userId),
+  ]);
+  if (!pillarsRes.ok) return pillarsRes;
+
+  return {
+    ok: true,
+    mission: profile.mission,
+    vision: profile.vision,
+    kaizenLanes: profile.kaizenLanes,
+    pillars: pillarsRes.pillars.map((pillar) => ({
+      id: pillar.id,
+      name: pillar.name,
+      color: pillar.color,
+      cadence: pillar.cadence || 'monthly',
+      linkedProjectId: pillar.linked_project_id || null,
+    })),
+  };
+};
+
+const resolvePillarForExternalWrite = async (supabase, userId, {
+  explicitPillarId = '',
+  explicitPillarName = '',
+  opportunisticPillarHint = '',
+} = {}) => {
+  const idTrimmed = String(explicitPillarId || '').trim();
+  const nameTrimmed = String(explicitPillarName || '').trim();
+  const hintTrimmed = String(opportunisticPillarHint || '').trim();
+  const hasExplicit = Boolean(idTrimmed || nameTrimmed);
+
+  if (!hasExplicit && !hintTrimmed) {
+    return { ok: true, pillar: null, usedOpportunistic: false };
+  }
+
+  const allowed = await canUserAccessLifePlan(supabase, userId);
+  if (!allowed) {
+    if (hasExplicit) {
+      return { ok: false, status: 403, error: 'Life Plan is not enabled for this account.' };
+    }
+    return { ok: true, pillar: null, usedOpportunistic: false };
+  }
+
+  if (idTrimmed && !UUID_PATTERN.test(idTrimmed)) {
+    return { ok: false, status: 400, error: 'Invalid life pillar ID format.' };
+  }
+
+  const pillarsRes = await loadActiveLifePillars(supabase, userId);
+  if (!pillarsRes.ok) {
+    return hasExplicit ? pillarsRes : { ok: true, pillar: null, usedOpportunistic: false };
+  }
+
+  const matched = matchLifePillarByNameOrId(pillarsRes.pillars, {
+    pillarId: idTrimmed,
+    pillarName: nameTrimmed || hintTrimmed,
+  });
+
+  if (!matched) {
+    if (hasExplicit) {
+      return { ok: false, status: 404, error: 'Life pillar not found.' };
+    }
+    return { ok: true, pillar: null, usedOpportunistic: false };
+  }
+
+  return { ok: true, pillar: matched, usedOpportunistic: !hasExplicit && Boolean(hintTrimmed) };
+};
+
+export const captureExternalLifeInboxItem = async (supabase, userId, input = {}, { via = 'quick-capture' } = {}) => {
+  const allowed = await canUserAccessLifePlan(supabase, userId);
+  if (!allowed) {
+    return { ok: false, status: 403, error: 'Life Plan is not enabled for this account.' };
+  }
+
+  const explicitPillarId = input.pillarId ?? input.lifePillarId ?? '';
+  const explicitPillarName = input.pillarName ?? input.lifePillarName ?? '';
+  const pillarRes = await resolvePillarForExternalWrite(supabase, userId, {
+    explicitPillarId,
+    explicitPillarName,
+    opportunisticPillarHint: input.opportunisticPillarHint ?? '',
+  });
+  if (!pillarRes.ok) return pillarRes;
+
+  const rawTitle = (!pillarRes.pillar && input.opportunisticPillarHint && input.fallbackTitle)
+    ? input.fallbackTitle
+    : input.title;
+  const title = String(rawTitle || '').trim();
+  if (!title || title.length > 280) {
+    return { ok: false, status: 400, error: 'Inbox item title must be between 1 and 280 characters.' };
+  }
+
+  const notes = String(input.notes || '').trim();
+  if (notes.length > 2000) {
+    return { ok: false, status: 400, error: 'Notes must be 2000 characters or fewer.' };
+  }
+
+  let motivation = null;
+  if (input.motivation !== undefined && input.motivation !== null && String(input.motivation).trim() !== '') {
+    const normalized = String(input.motivation).trim().toLowerCase();
+    if (!['want', 'must', 'delegate'].includes(normalized)) {
+      return { ok: false, status: 400, error: 'motivation must be want, must, or delegate.' };
+    }
+    motivation = normalized;
+  }
+
+  const { data: created, error } = await supabase
+    .from('life_inbox_items')
+    .insert({
+      user_id: userId,
+      title,
+      notes,
+      pillar_id: pillarRes.pillar ? pillarRes.pillar.id : null,
+      motivation,
+      mission_fit: null,
+      drop_reason: '',
+      status: 'inbox',
+    })
+    .select('id, user_id, title, notes, motivation, mission_fit, pillar_id, drop_reason, status, promoted_todo_id, created_at, updated_at')
+    .single();
+
+  if (error || !created) {
+    if (error && MISSING_TABLE_CODES.has(error.code)) {
+      return { ok: false, status: 503, error: 'Life Plan schema is not yet available.' };
+    }
+    return { ok: false, status: 500, error: 'Unable to save Kaizen Inbox item.' };
+  }
+
+  return {
+    ok: true,
+    inboxItem: {
+      id: created.id,
+      title: created.title,
+      notes: created.notes || '',
+      motivation: created.motivation || null,
+      pillarId: created.pillar_id || null,
+      pillarName: pillarRes.pillar ? pillarRes.pillar.name : null,
+      status: created.status,
+      via,
+      createdAt: created.created_at || null,
+    },
+  };
+};
+
+export const createExternalTask = async (supabase, userId, input = {}, { via = 'quick-capture', now = () => new Date() } = {}) => {
+  const pillarRes = await resolvePillarForExternalWrite(supabase, userId, {
+    explicitPillarId: input.pillarId ?? input.lifePillarId ?? '',
+    explicitPillarName: input.pillarName ?? input.lifePillarName ?? '',
+    opportunisticPillarHint: input.opportunisticPillarHint ?? '',
+  });
+  if (!pillarRes.ok) {
+    return pillarRes;
+  }
+  const matchedPillar = pillarRes.pillar;
+
+  const rawTitle = (!matchedPillar && input.opportunisticPillarHint && input.fallbackTitle)
+    ? input.fallbackTitle
+    : input.title;
+  const title = String(rawTitle || '').trim();
   if (!title || title.length > 280) {
     return { ok: false, status: 400, error: 'Task title must be between 1 and 280 characters.' };
   }
@@ -266,10 +500,17 @@ export const createExternalTask = async (supabase, userId, input = {}, { via = '
     return { ok: false, status: 400, error: 'Description must be 2000 characters or fewer.' };
   }
 
-  const projectId = input.projectId ? String(input.projectId).trim() : null;
-  const projectAccess = await verifyProjectAccess(supabase, userId, projectId, { requireWrite: true });
+  const explicitProjectId = input.projectId ? String(input.projectId).trim() : null;
+  let projectAccess = await verifyProjectAccess(supabase, userId, explicitProjectId, { requireWrite: true });
   if (!projectAccess.ok) {
     return projectAccess;
+  }
+
+  if (!explicitProjectId && matchedPillar?.linked_project_id) {
+    const implicitAccess = await verifyProjectAccess(supabase, userId, matchedPillar.linked_project_id, { requireWrite: true });
+    if (implicitAccess.ok && implicitAccess.project) {
+      projectAccess = implicitAccess;
+    }
   }
 
   const dueDate = input.dueDate ? String(input.dueDate).trim() : '';
@@ -306,6 +547,68 @@ export const createExternalTask = async (supabase, userId, input = {}, { via = '
     }
   }
 
+  let linkPlanYear = null;
+  let linkPlanMonth = null;
+  let linkMotivation = 'want';
+  let linkKaizenLane = DEFAULT_KAIZEN_LANES[0];
+
+  if (matchedPillar) {
+    let defaultYm;
+    if (dueDate) {
+      defaultYm = { year: Number(dueDate.slice(0, 4)), month: Number(dueDate.slice(5, 7)) };
+    } else if (remindAt) {
+      const localDate = parseReminderDateTimeInputs(remindAt, reminderTimezone).date;
+      if (localDate && ISO_DATE_PATTERN.test(localDate)) {
+        defaultYm = { year: Number(localDate.slice(0, 4)), month: Number(localDate.slice(5, 7)) };
+      }
+    }
+    if (!defaultYm) {
+      defaultYm = getCurrentYearMonth(typeof now === 'function' ? now() : new Date(now));
+    }
+
+    if (input.planYear !== undefined && input.planYear !== null && input.planYear !== '') {
+      const parsedYear = Number(input.planYear);
+      if (!Number.isInteger(parsedYear) || parsedYear < 2020 || parsedYear > 2100) {
+        return { ok: false, status: 400, error: 'planYear must be an integer between 2020 and 2100.' };
+      }
+      linkPlanYear = parsedYear;
+    } else {
+      linkPlanYear = defaultYm.year;
+    }
+
+    if (input.planMonth !== undefined && input.planMonth !== null && input.planMonth !== '') {
+      const parsedMonth = Number(input.planMonth);
+      if (!Number.isInteger(parsedMonth) || parsedMonth < 1 || parsedMonth > 12) {
+        return { ok: false, status: 400, error: 'planMonth must be an integer between 1 and 12.' };
+      }
+      linkPlanMonth = parsedMonth;
+    } else {
+      linkPlanMonth = defaultYm.month;
+    }
+
+    if (input.motivation !== undefined && input.motivation !== null && String(input.motivation).trim() !== '') {
+      const mot = String(input.motivation).trim().toLowerCase();
+      if (mot !== 'want' && mot !== 'must') {
+        return { ok: false, status: 400, error: 'motivation must be want or must.' };
+      }
+      linkMotivation = mot;
+    }
+
+    if (input.kaizenLane !== undefined && input.kaizenLane !== null && String(input.kaizenLane).trim() !== '') {
+      const cleanedLane = String(input.kaizenLane).trim();
+      if (cleanedLane.length > 60) {
+        return { ok: false, status: 400, error: 'kaizenLane must be 60 characters or fewer.' };
+      }
+      linkKaizenLane = cleanedLane;
+    } else {
+      const profile = await loadLifeProfileSummary(supabase, userId);
+      linkKaizenLane = profile.kaizenLanes[0] || DEFAULT_KAIZEN_LANES[0];
+    }
+  }
+
+  const baseMeta = { externalCaptureVia: via };
+  const meta = matchedPillar ? buildLifePillarTodoMeta(baseMeta, matchedPillar) : baseMeta;
+
   const insertPayload = {
     user_id: userId,
     project_id: projectAccess.project ? projectAccess.project.id : null,
@@ -319,7 +622,7 @@ export const createExternalTask = async (supabase, userId, input = {}, { via = '
     remind_at: remindAt,
     reminder_timezone: remindAt ? reminderTimezone : null,
     reminder_sent_at: null,
-    meta: { externalCaptureVia: via },
+    meta,
   };
 
   const { data: created, error } = await supabase
@@ -332,13 +635,50 @@ export const createExternalTask = async (supabase, userId, input = {}, { via = '
     return { ok: false, status: 500, error: 'Unable to create task.' };
   }
 
+  let lifePillar = null;
+  if (matchedPillar) {
+    const linkRes = await supabase
+      .from('life_task_links')
+      .insert({
+        todo_id: created.id,
+        user_id: userId,
+        pillar_id: matchedPillar.id,
+        goal_id: null,
+        plan_year: linkPlanYear,
+        plan_month: linkPlanMonth,
+        motivation: linkMotivation,
+        kaizen_lane: linkKaizenLane,
+      })
+      .select('todo_id, pillar_id, plan_year, plan_month, motivation, kaizen_lane')
+      .single();
+
+    if (linkRes.error || !linkRes.data) {
+      await supabase.from('manual_todos').delete().eq('id', created.id).eq('user_id', userId);
+      return { ok: false, status: 500, error: 'Unable to link task to Life Plan pillar.' };
+    }
+
+    lifePillar = {
+      id: matchedPillar.id,
+      name: matchedPillar.name,
+      color: matchedPillar.color,
+      planYear: linkPlanYear,
+      planMonth: linkPlanMonth,
+      motivation: linkMotivation,
+      kaizenLane: linkKaizenLane,
+    };
+  }
+
   const projectNameById = new Map();
   if (projectAccess.project) {
     projectNameById.set(projectAccess.project.id, projectAccess.project.name);
   }
+  const mappedTask = mapExternalTask(created, projectNameById);
+  if (lifePillar) {
+    mappedTask.lifePillar = lifePillar;
+  }
   return {
     ok: true,
-    task: mapExternalTask(created, projectNameById),
+    task: mappedTask,
   };
 };
 

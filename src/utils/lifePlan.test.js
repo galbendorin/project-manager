@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_KAIZEN_LANES,
   DEFAULT_LIFE_PILLAR_COLOR,
+  MAX_KAIZEN_LANES,
   STARTER_LIFE_PILLARS,
   buildLifePillarTodoMeta,
   buildYearlyDoneSummary,
@@ -10,7 +12,11 @@ import {
   filterLinkableTodos,
   formatPlanMonthLabel,
   getCurrentYearMonth,
+  getUnfinishedLinksForMonth,
+  groupMonthlyItemsByLane,
   isValidLifeColor,
+  matchLifePillarByNameOrId,
+  normalizeKaizenLanes,
   normalizeLifeColor,
   shiftYearMonth,
   stripLifePillarTodoMeta,
@@ -139,4 +145,71 @@ test('filterLinkableTodos excludes done, already-linked, and Shopping List tasks
     shoppingProjectIds: new Set(['proj-shop']),
   });
   assert.deepEqual(result.map((t) => t._id), ['t5', 't1']);
+});
+
+test('normalizeKaizenLanes deduplicates case-insensitively, trims, caps at MAX_KAIZEN_LANES, and falls back to defaults', () => {
+  assert.deepEqual(normalizeKaizenLanes([]), [...DEFAULT_KAIZEN_LANES]);
+  assert.deepEqual(normalizeKaizenLanes(null), [...DEFAULT_KAIZEN_LANES]);
+  assert.deepEqual(
+    normalizeKaizenLanes(['  Planned ', 'planned', 'Today', '', 'Waiting', 'Focus']),
+    ['Planned', 'Today', 'Waiting', 'Focus'],
+  );
+  const many = Array.from({ length: 12 }, (_, idx) => `Lane ${idx + 1}`);
+  assert.equal(normalizeKaizenLanes(many).length, MAX_KAIZEN_LANES);
+});
+
+test('matchLifePillarByNameOrId supports exact, normalized alphanumeric, and unique prefix matching while excluding archived pillars', () => {
+  const pillars = [
+    { id: 'p-health', name: 'Health', archivedAt: '' },
+    { id: 'p-growth', name: 'Personal Growth', archivedAt: '' },
+    { id: 'p-fin', name: 'Finance', archivedAt: '' },
+    { id: 'p-fam', name: 'Family', archivedAt: '' },
+    { id: 'p-arch', name: 'Old Hobby', archivedAt: '2026-10-01T00:00:00Z' },
+  ];
+
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarId: 'p-health' })?.id, 'p-health');
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarId: 'p-arch' }), null);
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarName: 'health' })?.id, 'p-health');
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarName: 'personal-growth' })?.id, 'p-growth');
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarName: 'PersonalGrowth' })?.id, 'p-growth');
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarName: 'fin' })?.id, 'p-fin');
+  // Ambiguous prefix ("f" matches Finance and Family) must return null.
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarName: 'f' }), null);
+  assert.equal(matchLifePillarByNameOrId(pillars, { pillarName: 'Old Hobby' }), null);
+});
+
+test('getUnfinishedLinksForMonth and groupMonthlyItemsByLane organize rollover and flow lanes cleanly', () => {
+  const pillars = [
+    { id: 'p-health', name: 'Health', color: '#10b981', cadence: 'monthly', sortOrder: 0, archivedAt: '' },
+    { id: 'p-career', name: 'Career', color: '#a855f7', cadence: 'monthly', sortOrder: 1, archivedAt: '' },
+  ];
+  const todosById = new Map([
+    ['t1', { _id: 't1', title: 'Book GP', status: 'Open', dueDate: '2026-11-10' }],
+    ['t2', { _id: 't2', title: 'Run 5k', status: 'Done', dueDate: '2026-11-05' }],
+    ['t3', { _id: 't3', title: 'Update CV', status: 'Open', dueDate: '2026-11-20' }],
+    ['t4', { _id: 't4', title: 'Legacy lane task', status: 'Open', dueDate: '2026-11-25' }],
+  ]);
+  const links = [
+    { todoId: 't1', pillarId: 'p-health', planYear: 2026, planMonth: 11, kaizenLane: 'Today' },
+    { todoId: 't2', pillarId: 'p-health', planYear: 2026, planMonth: 11, kaizenLane: 'Planned' },
+    { todoId: 't3', pillarId: 'p-career', planYear: 2026, planMonth: 11, kaizenLane: 'Ball on my side' },
+    { todoId: 't4', pillarId: 'p-career', planYear: 2026, planMonth: 11, kaizenLane: 'Old Custom Lane' },
+  ];
+
+  const unfinished = getUnfinishedLinksForMonth({ pillars, links, todosById, year: 2026, month: 11 });
+  assert.deepEqual(unfinished.map((e) => e.todo._id), ['t1', 't3', 't4']);
+
+  const coverage = computeMonthlyCoverage({ pillars, links, todosById, year: 2026, month: 11 });
+  const grouped = groupMonthlyItemsByLane({ coverage, lanes: DEFAULT_KAIZEN_LANES });
+  assert.equal(grouped.totalOpen, 3);
+  assert.deepEqual(grouped.doneItems.map((e) => e.todo._id), ['t2']);
+  assert.deepEqual(grouped.overflowItems.map((e) => e.todo._id), ['t4']);
+  assert.deepEqual(
+    grouped.laneGroups.find((g) => g.lane === 'Today').items.map((e) => e.todo._id),
+    ['t1'],
+  );
+  assert.deepEqual(
+    grouped.laneGroups.find((g) => g.lane === 'Ball on my side').items.map((e) => e.todo._id),
+    ['t3'],
+  );
 });

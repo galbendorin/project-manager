@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseQuickCaptureText } from './quickCaptureParser.js';
+import { extractQuickCapturePillarTag, parseQuickCaptureText } from './quickCaptureParser.js';
 
 const now = new Date('2026-12-20T14:00:00.000Z'); // Sunday 14:00 GMT in Europe/London
 
@@ -92,6 +92,41 @@ test('parseQuickCaptureText leaves plain text without reminder time', () => {
       dueDate: '',
       remindAt: '',
       reminderTimezone: '',
+    },
+  );
+});
+
+test('extractQuickCapturePillarTag parses pillar: prefix and #hashtag while ignoring ticket numbers', () => {
+  assert.deepEqual(
+    extractQuickCapturePillarTag('Read Atomic Habits tomorrow at 8pm pillar: Personal Growth'),
+    {
+      text: 'Read Atomic Habits tomorrow at 8pm',
+      pillarHint: 'Personal Growth',
+      explicitSyntax: 'pillar_prefix',
+    },
+  );
+  assert.deepEqual(
+    extractQuickCapturePillarTag('Book physio #Health tomorrow at 9:30'),
+    {
+      text: 'Book physio tomorrow at 9:30',
+      pillarHint: 'Health',
+      explicitSyntax: 'hashtag',
+    },
+  );
+  assert.deepEqual(
+    extractQuickCapturePillarTag('Review PR #123 tomorrow'),
+    {
+      text: 'Review PR #123 tomorrow',
+      pillarHint: '',
+      explicitSyntax: '',
+    },
+  );
+  assert.deepEqual(
+    extractQuickCapturePillarTag('   '),
+    {
+      text: '',
+      pillarHint: '',
+      explicitSyntax: '',
     },
   );
 });

@@ -1,9 +1,12 @@
 import { applyApiCors, getAdminSupabase } from './_auth.js';
 import { authenticateExternalRequest } from './_patAuth.js';
 import {
+  canUserAccessLifePlan,
+  captureExternalLifeInboxItem,
   completeExternalTask,
   createExternalTask,
   listAccessibleProjects,
+  listExternalLifePillars,
   listExternalTasks,
 } from './_externalTaskOps.js';
 import { checkRateLimit, getClientIp, sendRateLimitResponse } from './_rateLimit.js';
@@ -72,6 +75,77 @@ export const MCP_TOOLS = [
   },
 ];
 
+export const LIFE_MCP_TOOLS = [
+  {
+    name: 'list_life_pillars',
+    description: 'List active Life Plan pillars, mission/vision, and Kaizen flow lanes for the signed-in user.',
+    requiredScope: 'tasks:read',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'capture_life_inbox',
+    description: 'Capture an idea or obligation into the Kaizen Brain Dump Inbox for later triage.',
+    requiredScope: 'tasks:write',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 280 },
+        notes: { type: 'string', maxLength: 2000 },
+        pillarId: { type: 'string', description: 'Optional active Life Pillar UUID.' },
+        pillarName: { type: 'string', description: 'Optional active Life Pillar name (e.g. Health, Personal Growth).' },
+        motivation: { type: 'string', enum: ['want', 'must', 'delegate'] },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const getToolsForUser = (hasLifeAccess) => {
+  if (!hasLifeAccess) {
+    return MCP_TOOLS.map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    }));
+  }
+
+  const baseTools = MCP_TOOLS.map(({ name, description, inputSchema }) => {
+    if (name !== 'create_task') {
+      return { name, description, inputSchema };
+    }
+    return {
+      name,
+      description,
+      inputSchema: {
+        ...inputSchema,
+        properties: {
+          ...inputSchema.properties,
+          lifePillarId: { type: 'string', description: 'Optional active Life Pillar UUID.' },
+          lifePillarName: { type: 'string', description: 'Optional active Life Pillar name (e.g. Health, Family).' },
+          planYear: { type: 'integer', minimum: 2020, maximum: 2100 },
+          planMonth: { type: 'integer', minimum: 1, maximum: 12 },
+          motivation: { type: 'string', enum: ['want', 'must'] },
+          kaizenLane: { type: 'string', minLength: 1, maxLength: 60 },
+        },
+      },
+    };
+  });
+
+  return [
+    ...baseTools,
+    ...LIFE_MCP_TOOLS.map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    })),
+  ];
+};
+
 const parseJsonBody = (body) => {
   if (!body) return null;
   if (typeof body === 'object') return body;
@@ -96,6 +170,9 @@ export const createMcpServerHandler = ({
     listExternalTasks,
     createExternalTask,
     completeExternalTask,
+    canUserAccessLifePlan,
+    listExternalLifePillars,
+    captureExternalLifeInboxItem,
   },
   now = () => new Date(),
 } = {}) => async function handleMcp(req, res) {
@@ -171,25 +248,32 @@ export const createMcpServerHandler = ({
   }
 
   if (method === 'tools/list') {
+    const checkLifeAccess = ops.canUserAccessLifePlan || canUserAccessLifePlan;
+    const hasLifeAccess = await checkLifeAccess(supabase, auth.userId);
     return res.status(200).json(jsonRpcResult(id, {
-      tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({
-        name,
-        description,
-        inputSchema,
-      })),
+      tools: getToolsForUser(Boolean(hasLifeAccess)),
     }));
   }
 
   if (method === 'tools/call') {
     const toolName = String(params?.name || '').trim();
     const args = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
-    const tool = MCP_TOOLS.find((entry) => entry.name === toolName);
+    const tool = [...MCP_TOOLS, ...LIFE_MCP_TOOLS].find((entry) => entry.name === toolName);
     if (!tool) {
       return res.status(200).json(jsonRpcError(id, -32602, `Unknown tool: ${toolName}`));
     }
 
     if (!auth.scopes.includes(tool.requiredScope)) {
       return res.status(403).json(jsonRpcError(id, -32003, `Missing required scope: ${tool.requiredScope}.`));
+    }
+
+    const isLifeTool = LIFE_MCP_TOOLS.some((entry) => entry.name === toolName);
+    if (isLifeTool) {
+      const checkLifeAccess = ops.canUserAccessLifePlan || canUserAccessLifePlan;
+      const hasLifeAccess = await checkLifeAccess(supabase, auth.userId);
+      if (!hasLifeAccess) {
+        return res.status(403).json(jsonRpcError(id, -32003, 'Life Plan is not enabled for this account.'));
+      }
     }
 
     try {
@@ -205,9 +289,15 @@ export const createMcpServerHandler = ({
           limit: args.limit,
         });
       } else if (toolName === 'create_task') {
-        payload = await ops.createExternalTask(supabase, auth.userId, args, { via: 'mcp' });
+        payload = await ops.createExternalTask(supabase, auth.userId, args, { via: 'mcp', now });
       } else if (toolName === 'complete_task') {
         payload = await ops.completeExternalTask(supabase, auth.userId, args.todoId);
+      } else if (toolName === 'list_life_pillars') {
+        const listPillars = ops.listExternalLifePillars || listExternalLifePillars;
+        payload = await listPillars(supabase, auth.userId);
+      } else if (toolName === 'capture_life_inbox') {
+        const captureInbox = ops.captureExternalLifeInboxItem || captureExternalLifeInboxItem;
+        payload = await captureInbox(supabase, auth.userId, args, { via: 'mcp' });
       }
 
       if (!payload?.ok) {

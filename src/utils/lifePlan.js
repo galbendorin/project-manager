@@ -303,3 +303,157 @@ export const filterLinkableTodos = ({
       return String(a.title || '').localeCompare(String(b.title || ''));
     });
 };
+
+export const DEFAULT_KAIZEN_LANES = Object.freeze([
+  'Planned',
+  'Ball on my side',
+  'Waiting on others',
+  'Today',
+]);
+
+export const MAX_KAIZEN_LANES = 8;
+
+export const LIFE_INBOX_MOTIVATIONS = Object.freeze([
+  { id: 'want', label: 'Want' },
+  { id: 'must', label: 'Must' },
+  { id: 'delegate', label: 'Delegate' },
+]);
+
+export const LIFE_INBOX_MISSION_FITS = Object.freeze([
+  { id: 'aligned', label: 'Fits my mission' },
+  { id: 'not_mine', label: 'Not mine / noise' },
+]);
+
+export const normalizeKaizenLanes = (lanes) => {
+  if (!Array.isArray(lanes)) return [...DEFAULT_KAIZEN_LANES];
+  const seen = new Set();
+  const normalized = [];
+  for (const raw of lanes) {
+    const trimmed = String(raw ?? '').trim().slice(0, 60);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(trimmed);
+    if (normalized.length >= MAX_KAIZEN_LANES) break;
+  }
+  return normalized.length > 0 ? normalized : [...DEFAULT_KAIZEN_LANES];
+};
+
+const stripNonAlphaNum = (value = '') => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export const matchLifePillarByNameOrId = (pillars = [], { pillarId = '', pillarName = '' } = {}) => {
+  const active = (pillars || []).filter((pillar) => pillar && !pillar.archivedAt && !pillar.archived_at);
+  const idKey = String(pillarId || '').trim();
+  if (idKey) {
+    return active.find((pillar) => pillar.id === idKey) || null;
+  }
+
+  const nameRaw = String(pillarName || '').trim().toLowerCase();
+  if (!nameRaw) return null;
+
+  const exact = active.find((pillar) => String(pillar.name || '').trim().toLowerCase() === nameRaw);
+  if (exact) return exact;
+
+  const normalizedQuery = stripNonAlphaNum(nameRaw);
+  if (!normalizedQuery) return null;
+
+  const alphaNumMatch = active.find((pillar) => stripNonAlphaNum(pillar.name) === normalizedQuery);
+  if (alphaNumMatch) return alphaNumMatch;
+
+  const prefixMatches = active.filter((pillar) => stripNonAlphaNum(pillar.name).startsWith(normalizedQuery));
+  return prefixMatches.length === 1 ? prefixMatches[0] : null;
+};
+
+export const getUnfinishedLinksForMonth = ({
+  pillars = [],
+  links = [],
+  todosById = new Map(),
+  year,
+  month,
+} = {}) => {
+  const activeById = new Map(
+    (pillars || [])
+      .filter((pillar) => pillar && !pillar.archivedAt)
+      .map((pillar) => [pillar.id, pillar]),
+  );
+  const targetYear = Number(year);
+  const targetMonth = Number(month);
+  const entries = [];
+
+  (links || []).forEach((link) => {
+    if (Number(link?.planYear) !== targetYear || Number(link?.planMonth) !== targetMonth) return;
+    const pillar = activeById.get(link.pillarId);
+    if (!pillar) return;
+    const todo = todosById instanceof Map ? todosById.get(link.todoId) : todosById?.[link.todoId];
+    if (!todo || todo.status === 'Done') return;
+    entries.push({ link, todo, pillar });
+  });
+
+  entries.sort((a, b) => {
+    const orderDiff = (Number(a.pillar.sortOrder) || 0) - (Number(b.pillar.sortOrder) || 0);
+    if (orderDiff !== 0) return orderDiff;
+    const dueA = a.todo.dueDate || '9999-12-31';
+    const dueB = b.todo.dueDate || '9999-12-31';
+    if (dueA !== dueB) return dueA.localeCompare(dueB);
+    return String(a.todo.title || '').localeCompare(String(b.todo.title || ''));
+  });
+
+  return entries;
+};
+
+export const groupMonthlyItemsByLane = ({
+  coverage,
+  lanes = DEFAULT_KAIZEN_LANES,
+} = {}) => {
+  const normalizedLanes = normalizeKaizenLanes(lanes);
+  const laneGroups = normalizedLanes.map((lane) => ({ lane, items: [] }));
+  const laneByKey = new Map(laneGroups.map((group) => [group.lane.toLowerCase(), group]));
+  const overflowItems = [];
+  const doneItems = [];
+
+  const activePillars = coverage?.activePillars || [];
+  const itemsByPillarId = coverage?.itemsByPillarId instanceof Map ? coverage.itemsByPillarId : new Map();
+
+  activePillars.forEach((pillar) => {
+    const list = itemsByPillarId.get(pillar.id) || [];
+    list.forEach(({ link, todo }) => {
+      const entry = { link, todo, pillar };
+      if (todo.status === 'Done') {
+        doneItems.push(entry);
+        return;
+      }
+      const laneKey = String(link?.kaizenLane || '').trim().toLowerCase();
+      const targetGroup = laneByKey.get(laneKey);
+      if (targetGroup) {
+        targetGroup.items.push(entry);
+      } else {
+        overflowItems.push(entry);
+      }
+    });
+  });
+
+  const sortEntries = (list) => {
+    list.sort((a, b) => {
+      const dueA = a.todo.dueDate || '9999-12-31';
+      const dueB = b.todo.dueDate || '9999-12-31';
+      if (dueA !== dueB) return dueA.localeCompare(dueB);
+      const orderDiff = (Number(a.pillar.sortOrder) || 0) - (Number(b.pillar.sortOrder) || 0);
+      if (orderDiff !== 0) return orderDiff;
+      return String(a.todo.title || '').localeCompare(String(b.todo.title || ''));
+    });
+  };
+
+  laneGroups.forEach((group) => sortEntries(group.items));
+  sortEntries(overflowItems);
+  sortEntries(doneItems);
+
+  const totalOpen = laneGroups.reduce((sum, group) => sum + group.items.length, 0) + overflowItems.length;
+
+  return {
+    laneGroups,
+    overflowItems,
+    doneItems,
+    totalOpen,
+  };
+};

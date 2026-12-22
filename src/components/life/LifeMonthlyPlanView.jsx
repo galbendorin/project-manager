@@ -2,10 +2,15 @@ import React, { useMemo, useState } from 'react';
 import TaskReminderBadge from '../TaskReminderBadge';
 import { buildReminderIsoFromLocalInputs, getBrowserTimeZone } from '../../utils/taskReminders';
 import {
+  DEFAULT_KAIZEN_LANES,
   filterLinkableTodos,
   formatPlanMonthLabel,
   getCurrentYearMonth,
+  groupMonthlyItemsByLane,
+  shiftYearMonth,
 } from '../../utils/lifePlan';
+import LifeLanesEditorModal from './LifeLanesEditorModal';
+import LifeMonthRolloverModal from './LifeMonthRolloverModal';
 
 function MonthlyPillarBlock({
   pillar,
@@ -14,6 +19,7 @@ function MonthlyPillarBlock({
   month,
   goals,
   allPillars,
+  kaizenLanes,
   projects,
   projectsById,
   linkableTodos,
@@ -24,6 +30,7 @@ function MonthlyPillarBlock({
   onUnlinkTask,
   onToggleDone,
 }) {
+  const defaultLane = kaizenLanes[0] || DEFAULT_KAIZEN_LANES[0];
   const [showAdd, setShowAdd] = useState(false);
   const [showLink, setShowLink] = useState(false);
   const [title, setTitle] = useState('');
@@ -31,6 +38,7 @@ function MonthlyPillarBlock({
   const [reminderDate, setReminderDate] = useState('');
   const [reminderTime, setReminderTime] = useState('');
   const [motivation, setMotivation] = useState('want');
+  const [kaizenLane, setKaizenLane] = useState(defaultLane);
   const [goalId, setGoalId] = useState('');
   const [projectId, setProjectId] = useState(pillar.linkedProjectId || '');
   const [selectedExistingId, setSelectedExistingId] = useState('');
@@ -71,6 +79,7 @@ function MonthlyPillarBlock({
       remindAt,
       reminderTimezone,
       motivation,
+      kaizenLane: kaizenLane || defaultLane,
       projectId: projectId || null,
     });
     if (created) {
@@ -80,6 +89,7 @@ function MonthlyPillarBlock({
       setReminderTime('');
       setGoalId('');
       setMotivation('want');
+      setKaizenLane(defaultLane);
       setShowAdd(false);
     }
   };
@@ -93,6 +103,7 @@ function MonthlyPillarBlock({
       year,
       month,
       motivation: 'want',
+      kaizenLane: defaultLane,
     });
     if (ok) {
       setSelectedExistingId('');
@@ -114,7 +125,7 @@ function MonthlyPillarBlock({
               {doneCount}/{items.length} done
             </span>
             {items.length === 0 && (pillar.cadence || 'monthly') === 'monthly' ? (
-              <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 border border-amber-200">
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                 Uncovered
               </span>
             ) : null}
@@ -160,7 +171,7 @@ function MonthlyPillarBlock({
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 sm:text-sm"
             autoFocus
           />
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <label className="block space-y-1">
               <span className="text-[11px] font-semibold text-slate-600">Due date</span>
               <input
@@ -169,6 +180,19 @@ function MonthlyPillarBlock({
                 onChange={(event) => setDueDate(event.target.value)}
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 sm:text-sm"
               />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-slate-600">Flow lane</span>
+              <select
+                aria-label="Task flow lane"
+                value={kaizenLane}
+                onChange={(event) => setKaizenLane(event.target.value)}
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 sm:text-sm"
+              >
+                {kaizenLanes.map((lane) => (
+                  <option key={lane} value={lane}>{lane}</option>
+                ))}
+              </select>
             </label>
             <label className="block space-y-1">
               <span className="text-[11px] font-semibold text-slate-600">Motivation</span>
@@ -318,6 +342,9 @@ function MonthlyPillarBlock({
                         }`}>
                           {link.motivation === 'must' ? 'Must' : 'Want'}
                         </span>
+                        {done && link.kaizenLane ? (
+                          <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-600">{link.kaizenLane}</span>
+                        ) : null}
                         {projectName ? (
                           <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-700">{projectName}</span>
                         ) : null}
@@ -327,6 +354,22 @@ function MonthlyPillarBlock({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 pl-8 sm:pl-0">
+                    {!done ? (
+                      <select
+                        aria-label={`Move ${todo.title} to another lane`}
+                        disabled={saving}
+                        value={link.kaizenLane || defaultLane}
+                        onChange={(event) => onUpdateLink(todo._id, { kaizenLane: event.target.value })}
+                        className="min-h-[36px] max-w-[140px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                      >
+                        {!kaizenLanes.some((lane) => lane.toLowerCase() === String(link.kaizenLane || '').toLowerCase()) && link.kaizenLane ? (
+                          <option value={link.kaizenLane}>{link.kaizenLane}</option>
+                        ) : null}
+                        {kaizenLanes.map((lane) => (
+                          <option key={lane} value={lane}>{lane}</option>
+                        ))}
+                      </select>
+                    ) : null}
                     <select
                       aria-label={`Move ${todo.title} to another pillar`}
                       disabled={saving}
@@ -357,6 +400,106 @@ function MonthlyPillarBlock({
   );
 }
 
+function FlowLaneTaskRow({
+  entry,
+  lanes,
+  laneIndex,
+  projectsById,
+  saving,
+  onToggleDone,
+  onUpdateLink,
+  onUnlinkTask,
+}) {
+  const { link, todo, pillar } = entry;
+  const done = todo.status === 'Done';
+  const projectName = todo.projectId ? (projectsById.get(todo.projectId)?.name || '') : '';
+  const hasNextLane = !done && laneIndex >= 0 && laneIndex < lanes.length - 1;
+  const nextLane = hasNextLane ? lanes[laneIndex + 1] : '';
+
+  return (
+    <li
+      className={`flex flex-col gap-2 rounded-xl border px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between ${
+        done ? 'border-emerald-200 bg-emerald-50/60' : 'border-slate-200 bg-slate-50/50'
+      }`}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <button
+          type="button"
+          disabled={saving}
+          aria-label={done ? `Reopen ${todo.title}` : `Complete ${todo.title}`}
+          onClick={() => onToggleDone(todo)}
+          className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition ${
+            done ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-slate-300 bg-white text-transparent hover:border-slate-400'
+          }`}
+        >
+          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        </button>
+        <div className="min-w-0 flex-1">
+          <p className={`break-words text-sm font-medium ${done ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+            {todo.title}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: pillar.color }} aria-hidden="true" />
+              <span>{pillar.name}</span>
+            </span>
+            <span className={`rounded-full px-2 py-0.5 font-semibold ${
+              link.motivation === 'must' ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-800'
+            }`}>
+              {link.motivation === 'must' ? 'Must' : 'Want'}
+            </span>
+            {projectName ? (
+              <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-700">{projectName}</span>
+            ) : null}
+            {todo.dueDate ? <span>Due {todo.dueDate}</span> : null}
+            <TaskReminderBadge todo={todo} compact />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 pl-8 sm:pl-0">
+        {!done ? (
+          <select
+            aria-label={`Move ${todo.title} to another lane`}
+            disabled={saving}
+            value={link.kaizenLane || lanes[0]}
+            onChange={(event) => onUpdateLink(todo._id, { kaizenLane: event.target.value })}
+            className="min-h-[36px] max-w-[150px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+          >
+            {!lanes.some((lane) => lane.toLowerCase() === String(link.kaizenLane || '').toLowerCase()) && link.kaizenLane ? (
+              <option value={link.kaizenLane}>{link.kaizenLane}</option>
+            ) : null}
+            {lanes.map((lane) => (
+              <option key={lane} value={lane}>{lane}</option>
+            ))}
+          </select>
+        ) : null}
+        {hasNextLane ? (
+          <button
+            type="button"
+            disabled={saving}
+            aria-label={`Advance ${todo.title} to ${nextLane}`}
+            onClick={() => onUpdateLink(todo._id, { kaizenLane: nextLane })}
+            className="min-h-[36px] rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+          >
+            Next →
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => onUnlinkTask(todo._id)}
+          className="min-h-[36px] rounded-lg px-2 text-[11px] font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+        >
+          Remove
+        </button>
+      </div>
+    </li>
+  );
+}
+
 export default function LifeMonthlyPlanView({
   year,
   month,
@@ -367,11 +510,19 @@ export default function LifeMonthlyPlanView({
   todos,
   linkedTodoIds,
   shoppingProjectIds,
+  kaizenLanes = DEFAULT_KAIZEN_LANES,
+  previousMonthYear,
+  previousMonth,
+  previousMonthLabel = '',
+  previousMonthUnfinished = [],
+  currentMonthUnfinished = [],
   focusedPillarId,
   saving,
   onChangeMonth,
   onSelectTodayMonth,
   onFocusPillar,
+  onSaveKaizenLanes,
+  onRolloverTasks,
   onCreateTask,
   onLinkTask,
   onUpdateLink,
@@ -379,6 +530,11 @@ export default function LifeMonthlyPlanView({
   onToggleDone,
   onGoStrategy,
 }) {
+  const [viewMode, setViewMode] = useState('pillar');
+  const [lanesEditorOpen, setLanesEditorOpen] = useState(false);
+  const [rolloverState, setRolloverState] = useState(null);
+
+  const safeLanes = kaizenLanes && kaizenLanes.length > 0 ? kaizenLanes : DEFAULT_KAIZEN_LANES;
   const linkableTodos = useMemo(
     () => filterLinkableTodos({ todos, linkedTodoIds, shoppingProjectIds }),
     [linkedTodoIds, shoppingProjectIds, todos],
@@ -390,6 +546,40 @@ export default function LifeMonthlyPlanView({
   const visiblePillars = focusedPillarId
     ? coverage.activePillars.filter((pillar) => pillar.id === focusedPillarId)
     : coverage.activePillars;
+
+  const filteredCoverage = useMemo(
+    () => ({ ...coverage, activePillars: visiblePillars }),
+    [coverage, visiblePillars],
+  );
+
+  const laneBoard = useMemo(
+    () => groupMonthlyItemsByLane({ coverage: filteredCoverage, lanes: safeLanes }),
+    [filteredCoverage, safeLanes],
+  );
+
+  const openRolloverFromPrevious = () => {
+    const prev = previousMonthYear && previousMonth
+      ? { year: previousMonthYear, month: previousMonth }
+      : shiftYearMonth(year, month, -1);
+    setRolloverState({
+      sourceYear: prev.year,
+      sourceMonth: prev.month,
+      targetYear: year,
+      targetMonth: month,
+      items: previousMonthUnfinished,
+    });
+  };
+
+  const openRolloverToNext = () => {
+    const next = shiftYearMonth(year, month, 1);
+    setRolloverState({
+      sourceYear: year,
+      sourceMonth: month,
+      targetYear: next.year,
+      targetMonth: next.month,
+      items: currentMonthUnfinished,
+    });
+  };
 
   if (coverage.activePillars.length === 0) {
     return (
@@ -411,7 +601,7 @@ export default function LifeMonthlyPlanView({
     <div className="space-y-4">
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               aria-label="Previous month"
@@ -446,6 +636,51 @@ export default function LifeMonthlyPlanView({
             <strong>{coverage.coveredMonthlyPillars.length}/{coverage.monthlyTargetPillars.length}</strong> monthly pillars covered
             {' · '}
             <strong>{coverage.totalDoneTasks}/{coverage.totalPlannedTasks}</strong> tasks done
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1" role="group" aria-label="Monthly plan grouping">
+            {[
+              { id: 'pillar', label: 'By Pillar' },
+              { id: 'lane', label: 'By Flow Lane' },
+            ].map((mode) => {
+              const active = viewMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setViewMode(mode.id)}
+                  className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition ${
+                    active ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {onSaveKaizenLanes ? (
+              <button
+                type="button"
+                onClick={() => setLanesEditorOpen(true)}
+                className="pm-subtle-button min-h-[38px] rounded-xl px-3 text-xs font-semibold"
+              >
+                Edit lanes
+              </button>
+            ) : null}
+            {onRolloverTasks && currentMonthUnfinished.length > 0 ? (
+              <button
+                type="button"
+                onClick={openRolloverToNext}
+                className="pm-subtle-button min-h-[38px] rounded-xl px-3 text-xs font-semibold"
+              >
+                Roll over open ({currentMonthUnfinished.length})
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -487,28 +722,152 @@ export default function LifeMonthlyPlanView({
         </div>
       </section>
 
-      <div className="space-y-4">
-        {visiblePillars.map((pillar) => (
-          <MonthlyPillarBlock
-            key={`${pillar.id}:${year}-${month}`}
-            pillar={pillar}
-            items={coverage.itemsByPillarId.get(pillar.id) || []}
-            year={year}
-            month={month}
-            goals={goals}
-            allPillars={coverage.activePillars}
-            projects={projects}
-            projectsById={projectsById}
-            linkableTodos={linkableTodos}
-            saving={saving}
-            onCreateTask={onCreateTask}
-            onLinkTask={onLinkTask}
-            onUpdateLink={onUpdateLink}
-            onUnlinkTask={onUnlinkTask}
-            onToggleDone={onToggleDone}
-          />
-        ))}
-      </div>
+      {onRolloverTasks && previousMonthUnfinished.length > 0 ? (
+        <div
+          role="region"
+          aria-label="Unfinished tasks from previous month"
+          className="flex flex-col gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p>
+            <strong>{previousMonthUnfinished.length}</strong> unfinished task{previousMonthUnfinished.length === 1 ? '' : 's'} from <strong>{previousMonthLabel}</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={openRolloverFromPrevious}
+            className="min-h-[38px] shrink-0 rounded-xl bg-amber-700 px-3.5 text-xs font-semibold text-white hover:bg-amber-800"
+          >
+            Review rollover
+          </button>
+        </div>
+      ) : null}
+
+      {viewMode === 'pillar' ? (
+        <div className="space-y-4">
+          {visiblePillars.map((pillar) => (
+            <MonthlyPillarBlock
+              key={`${pillar.id}:${year}-${month}`}
+              pillar={pillar}
+              items={coverage.itemsByPillarId.get(pillar.id) || []}
+              year={year}
+              month={month}
+              goals={goals}
+              allPillars={coverage.activePillars}
+              kaizenLanes={safeLanes}
+              projects={projects}
+              projectsById={projectsById}
+              linkableTodos={linkableTodos}
+              saving={saving}
+              onCreateTask={onCreateTask}
+              onLinkTask={onLinkTask}
+              onUpdateLink={onUpdateLink}
+              onUnlinkTask={onUnlinkTask}
+              onToggleDone={onToggleDone}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {laneBoard.laneGroups.map(({ lane, items }, laneIndex) => (
+            <section key={lane} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2 pb-3">
+                <h3 className="break-words text-base font-bold text-slate-950">{lane}</h3>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                  {items.length} open
+                </span>
+              </div>
+              {items.length === 0 ? (
+                <p className="border-t border-slate-100 pt-3 text-xs text-slate-400">No open tasks in {lane}.</p>
+              ) : (
+                <ul className="space-y-2 border-t border-slate-100 pt-3">
+                  {items.map((entry) => (
+                    <FlowLaneTaskRow
+                      key={entry.todo._id}
+                      entry={entry}
+                      lanes={safeLanes}
+                      laneIndex={laneIndex}
+                      projectsById={projectsById}
+                      saving={saving}
+                      onToggleDone={onToggleDone}
+                      onUpdateLink={onUpdateLink}
+                      onUnlinkTask={onUnlinkTask}
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+          ))}
+
+          {laneBoard.overflowItems.length > 0 ? (
+            <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2 pb-3">
+                <h3 className="text-base font-bold text-amber-950">Other lane</h3>
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900">
+                  {laneBoard.overflowItems.length} open
+                </span>
+              </div>
+              <ul className="space-y-2 border-t border-amber-200/70 pt-3">
+                {laneBoard.overflowItems.map((entry) => (
+                  <FlowLaneTaskRow
+                    key={entry.todo._id}
+                    entry={entry}
+                    lanes={safeLanes}
+                    laneIndex={-1}
+                    projectsById={projectsById}
+                    saving={saving}
+                    onToggleDone={onToggleDone}
+                    onUpdateLink={onUpdateLink}
+                    onUnlinkTask={onUnlinkTask}
+                  />
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {laneBoard.doneItems.length > 0 ? (
+            <details className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <summary className="cursor-pointer min-h-[32px] text-xs font-bold text-slate-700">
+                Completed in {formatPlanMonthLabel(year, month)} ({laneBoard.doneItems.length})
+              </summary>
+              <ul className="mt-3 space-y-2">
+                {laneBoard.doneItems.map((entry) => (
+                  <FlowLaneTaskRow
+                    key={entry.todo._id}
+                    entry={entry}
+                    lanes={safeLanes}
+                    laneIndex={-1}
+                    projectsById={projectsById}
+                    saving={saving}
+                    onToggleDone={onToggleDone}
+                    onUpdateLink={onUpdateLink}
+                    onUnlinkTask={onUnlinkTask}
+                  />
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
+      )}
+
+      <LifeLanesEditorModal
+        isOpen={lanesEditorOpen}
+        lanes={safeLanes}
+        saving={saving}
+        onClose={() => setLanesEditorOpen(false)}
+        onSave={onSaveKaizenLanes}
+      />
+
+      <LifeMonthRolloverModal
+        isOpen={Boolean(rolloverState)}
+        sourceYear={rolloverState?.sourceYear || year}
+        sourceMonth={rolloverState?.sourceMonth || month}
+        targetYear={rolloverState?.targetYear || year}
+        targetMonth={rolloverState?.targetMonth || month}
+        items={rolloverState?.items || []}
+        firstLane={safeLanes[0] || DEFAULT_KAIZEN_LANES[0]}
+        saving={saving}
+        onClose={() => setRolloverState(null)}
+        onApply={onRolloverTasks}
+      />
     </div>
   );
 }
