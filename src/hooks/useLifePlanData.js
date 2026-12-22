@@ -1,0 +1,835 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { supabase } from '../lib/supabase';
+import {
+  MANUAL_TODO_SELECT,
+  MANUAL_TODO_WITH_REMINDERS_SELECT,
+  TASK_REMINDER_MANUAL_TODO_FIELDS,
+  isMissingRelationError,
+  isMissingSchemaFieldError,
+  mapManualTodoRow,
+} from './projectData/manualTodoUtils';
+import { isShoppingListProject } from '../utils/todoCommandCentre';
+import {
+  STARTER_LIFE_PILLARS,
+  buildLifePillarTodoMeta,
+  normalizeLifeCadence,
+  normalizeLifeColor,
+  stripLifePillarTodoMeta,
+} from '../utils/lifePlan';
+
+const LIFE_PROFILE_SELECT = 'user_id, mission, vision, kaizen_lanes, created_at, updated_at';
+const LIFE_PILLAR_SELECT = 'id, user_id, name, why_statement, color, cadence, linked_project_id, sort_order, archived_at, created_at, updated_at';
+const LIFE_GOAL_SELECT = 'id, user_id, pillar_id, year, month, title, why_note, status, sort_order, created_at, updated_at';
+const LIFE_TASK_LINK_SELECT = 'todo_id, user_id, pillar_id, goal_id, plan_year, plan_month, motivation, kaizen_lane, created_at, updated_at';
+
+const LIFE_TABLE_NAMES = ['life_profiles', 'life_pillars', 'life_goals', 'life_task_links'];
+
+const isMissingLifePlanTableError = (error) => {
+  if (!error) return false;
+  if (error.code === '42P01' || error.code === 'PGRST205') return true;
+  return LIFE_TABLE_NAMES.some((table) => isMissingRelationError(error, table));
+};
+
+const mapProfile = (row = null) => ({
+  mission: row?.mission || '',
+  vision: row?.vision || '',
+  kaizenLanes: Array.isArray(row?.kaizen_lanes) && row.kaizen_lanes.length > 0
+    ? row.kaizen_lanes
+    : ['Planned', 'Ball on my side', 'Waiting on others', 'Today'],
+});
+
+const mapPillar = (row = {}) => ({
+  id: row.id,
+  userId: row.user_id || '',
+  name: row.name || '',
+  whyStatement: row.why_statement || '',
+  color: normalizeLifeColor(row.color),
+  cadence: normalizeLifeCadence(row.cadence),
+  linkedProjectId: row.linked_project_id || null,
+  sortOrder: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
+  archivedAt: row.archived_at || '',
+  createdAt: row.created_at || '',
+  updatedAt: row.updated_at || '',
+});
+
+const mapGoal = (row = {}) => ({
+  id: row.id,
+  userId: row.user_id || '',
+  pillarId: row.pillar_id || '',
+  year: Number(row.year) || new Date().getFullYear(),
+  month: row.month === null || row.month === undefined ? null : Number(row.month),
+  title: row.title || '',
+  whyNote: row.why_note || '',
+  status: ['active', 'achieved', 'paused', 'dropped'].includes(row.status) ? row.status : 'active',
+  sortOrder: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 0,
+  createdAt: row.created_at || '',
+  updatedAt: row.updated_at || '',
+});
+
+const mapTaskLink = (row = {}) => ({
+  todoId: row.todo_id,
+  userId: row.user_id || '',
+  pillarId: row.pillar_id,
+  goalId: row.goal_id || null,
+  planYear: Number(row.plan_year) || new Date().getFullYear(),
+  planMonth: Math.max(1, Math.min(12, Number(row.plan_month) || 1)),
+  motivation: row.motivation === 'must' ? 'must' : 'want',
+  kaizenLane: row.kaizen_lane || 'Planned',
+  createdAt: row.created_at || '',
+  updatedAt: row.updated_at || '',
+});
+
+const hasPlanPromotionLink = (todo) => Boolean(todo?.meta && typeof todo.meta === 'object' && todo.meta.projectPlanLink);
+
+export function useLifePlanData({ currentUserId } = {}) {
+  const [profile, setProfile] = useState(() => mapProfile(null));
+  const [pillars, setPillars] = useState([]);
+  const [goals, setGoals] = useState([]);
+  const [taskLinks, setTaskLinks] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [shoppingProjectIds, setShoppingProjectIds] = useState(() => new Set());
+  const [todos, setTodos] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [schemaMissing, setSchemaMissing] = useState(false);
+
+  const supportsRemindersRef = useRef(true);
+  const ownerRef = useRef(currentUserId);
+  ownerRef.current = currentUserId;
+
+  const isCurrentOwner = useCallback((expectedUserId) => ownerRef.current === expectedUserId, []);
+
+  const readManualTodos = useCallback(async (userId) => {
+    const selectClause = supportsRemindersRef.current
+      ? MANUAL_TODO_WITH_REMINDERS_SELECT
+      : MANUAL_TODO_SELECT;
+
+    let response = await supabase
+      .from('manual_todos')
+      .select(selectClause)
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+
+    if (response.error && supportsRemindersRef.current && isMissingSchemaFieldError(response.error, TASK_REMINDER_MANUAL_TODO_FIELDS)) {
+      supportsRemindersRef.current = false;
+      response = await supabase
+        .from('manual_todos')
+        .select(MANUAL_TODO_SELECT)
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+    }
+    return response;
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    const userId = currentUserId;
+    if (!userId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setSchemaMissing(false);
+    try {
+      const [profileRes, pillarsRes, goalsRes, linksRes, projectsRes, todosRes] = await Promise.all([
+        supabase.from('life_profiles').select(LIFE_PROFILE_SELECT).eq('user_id', userId).maybeSingle(),
+        supabase.from('life_pillars').select(LIFE_PILLAR_SELECT).eq('user_id', userId).order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
+        supabase.from('life_goals').select(LIFE_GOAL_SELECT).eq('user_id', userId).order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
+        supabase.from('life_task_links').select(LIFE_TASK_LINK_SELECT).eq('user_id', userId),
+        supabase.from('projects').select('id, name, user_id').eq('user_id', userId).order('name', { ascending: true }),
+        readManualTodos(userId),
+      ]);
+
+      if (!isCurrentOwner(userId)) return;
+
+      const lifeError = profileRes.error || pillarsRes.error || goalsRes.error || linksRes.error;
+      if (lifeError) {
+        if (isMissingLifePlanTableError(lifeError)) {
+          setSchemaMissing(true);
+          setLoading(false);
+          return;
+        }
+        throw lifeError;
+      }
+      if (projectsRes.error) throw projectsRes.error;
+      if (todosRes.error) throw todosRes.error;
+
+      const allProjects = projectsRes.data || [];
+      const shoppingIds = new Set(
+        allProjects.filter((project) => isShoppingListProject(project)).map((project) => project.id),
+      );
+      const nonShoppingProjects = allProjects.filter((project) => !shoppingIds.has(project.id));
+
+      setProfile(mapProfile(profileRes.data));
+      setPillars((pillarsRes.data || []).map(mapPillar));
+      setGoals((goalsRes.data || []).map(mapGoal));
+      setTaskLinks((linksRes.data || []).map(mapTaskLink));
+      setProjects(nonShoppingProjects);
+      setShoppingProjectIds(shoppingIds);
+      setTodos((todosRes.data || []).map(mapManualTodoRow));
+    } catch (cause) {
+      if (isCurrentOwner(userId)) {
+        setError(cause?.message || 'Unable to load Life Plan.');
+      }
+    } finally {
+      if (isCurrentOwner(userId)) {
+        setLoading(false);
+      }
+    }
+  }, [currentUserId, isCurrentOwner, readManualTodos]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const activePillars = useMemo(
+    () => pillars
+      .filter((pillar) => !pillar.archivedAt)
+      .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name)),
+    [pillars],
+  );
+
+  const pillarsById = useMemo(
+    () => new Map(pillars.map((pillar) => [pillar.id, pillar])),
+    [pillars],
+  );
+
+  const todosById = useMemo(
+    () => new Map(todos.map((todo) => [todo._id, todo])),
+    [todos],
+  );
+
+  const linkedTodoIds = useMemo(
+    () => new Set(taskLinks.map((link) => link.todoId)),
+    [taskLinks],
+  );
+
+  const projectsById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project])),
+    [projects],
+  );
+
+  const clearFeedback = useCallback(() => {
+    setError('');
+    setNotice('');
+  }, []);
+
+  const syncTodoMeta = useCallback(async (todo, nextMeta) => {
+    if (!todo || hasPlanPromotionLink(todo)) return;
+    const nowIso = new Date().toISOString();
+    const { data, error: updateError } = await supabase
+      .from('manual_todos')
+      .update({ meta: nextMeta, updated_at: nowIso })
+      .eq('id', todo._id)
+      .eq('user_id', currentUserId)
+      .select(supportsRemindersRef.current ? MANUAL_TODO_WITH_REMINDERS_SELECT : MANUAL_TODO_SELECT)
+      .single();
+    if (!updateError && data && isCurrentOwner(currentUserId)) {
+      const mapped = mapManualTodoRow(data);
+      setTodos((prev) => prev.map((item) => (item._id === mapped._id ? mapped : item)));
+    }
+  }, [currentUserId, isCurrentOwner]);
+
+  const saveProfile = useCallback(async ({ mission, vision }) => {
+    const userId = currentUserId;
+    if (!userId) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const nowIso = new Date().toISOString();
+      const { data, error: upsertError } = await supabase
+        .from('life_profiles')
+        .upsert({
+          user_id: userId,
+          mission: String(mission || '').trim(),
+          vision: String(vision || '').trim(),
+          updated_at: nowIso,
+        }, { onConflict: 'user_id' })
+        .select(LIFE_PROFILE_SELECT)
+        .single();
+      if (upsertError) throw upsertError;
+      if (!isCurrentOwner(userId)) return false;
+      setProfile(mapProfile(data));
+      setNotice('Mission saved.');
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to save mission.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner]);
+
+  const seedStarterPillars = useCallback(async () => {
+    const userId = currentUserId;
+    if (!userId || activePillars.length > 0) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const payload = STARTER_LIFE_PILLARS.map((pillar, index) => ({
+        user_id: userId,
+        name: pillar.name,
+        why_statement: pillar.whyStatement,
+        color: pillar.color,
+        cadence: pillar.cadence,
+        sort_order: index,
+      }));
+      const { data, error: insertError } = await supabase
+        .from('life_pillars')
+        .insert(payload)
+        .select(LIFE_PILLAR_SELECT);
+      if (insertError) throw insertError;
+      if (!isCurrentOwner(userId)) return false;
+      const created = (data || []).map(mapPillar);
+      setPillars((prev) => [...prev, ...created]);
+      setNotice(`Loaded ${created.length} starter life pillars. Rename, recolour, or remove any of them anytime.`);
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to load starter pillars.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [activePillars.length, clearFeedback, currentUserId, isCurrentOwner]);
+
+  const createPillar = useCallback(async ({ name, whyStatement = '', color, cadence = 'monthly', linkedProjectId = null }) => {
+    const userId = currentUserId;
+    const trimmedName = String(name || '').trim();
+    if (!userId || !trimmedName) return null;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const nextOrder = activePillars.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
+      const { data, error: insertError } = await supabase
+        .from('life_pillars')
+        .insert({
+          user_id: userId,
+          name: trimmedName,
+          why_statement: String(whyStatement || '').trim(),
+          color: normalizeLifeColor(color),
+          cadence: normalizeLifeCadence(cadence),
+          linked_project_id: linkedProjectId || null,
+          sort_order: nextOrder,
+        })
+        .select(LIFE_PILLAR_SELECT)
+        .single();
+      if (insertError) throw insertError;
+      if (!isCurrentOwner(userId)) return null;
+      const created = mapPillar(data);
+      setPillars((prev) => [...prev, created]);
+      setNotice(`Added pillar "${created.name}".`);
+      return created;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to create life pillar.');
+      return null;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [activePillars, clearFeedback, currentUserId, isCurrentOwner]);
+
+  const updatePillar = useCallback(async (pillarId, patch = {}) => {
+    const userId = currentUserId;
+    const existing = pillarsById.get(pillarId);
+    if (!userId || !existing) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const updatePayload = { updated_at: new Date().toISOString() };
+      if (Object.prototype.hasOwnProperty.call(patch, 'name')) {
+        const nextName = String(patch.name || '').trim();
+        if (!nextName) throw new Error('Pillar name is required.');
+        updatePayload.name = nextName;
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'whyStatement')) {
+        updatePayload.why_statement = String(patch.whyStatement || '').trim();
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'color')) {
+        updatePayload.color = normalizeLifeColor(patch.color);
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'cadence')) {
+        updatePayload.cadence = normalizeLifeCadence(patch.cadence);
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'linkedProjectId')) {
+        updatePayload.linked_project_id = patch.linkedProjectId || null;
+      }
+
+      const { data, error: updateError } = await supabase
+        .from('life_pillars')
+        .update(updatePayload)
+        .eq('id', pillarId)
+        .eq('user_id', userId)
+        .select(LIFE_PILLAR_SELECT)
+        .single();
+      if (updateError) throw updateError;
+      if (!isCurrentOwner(userId)) return false;
+      const updated = mapPillar(data);
+      setPillars((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+
+      if (updated.name !== existing.name || updated.color !== existing.color) {
+        const affectedLinks = taskLinks.filter((link) => link.pillarId === updated.id);
+        await Promise.all(
+          affectedLinks.map((link) => {
+            const todo = todosById.get(link.todoId);
+            if (!todo || hasPlanPromotionLink(todo)) return Promise.resolve();
+            return syncTodoMeta(todo, buildLifePillarTodoMeta(todo.meta, updated));
+          }),
+        );
+      }
+      setNotice(`Updated pillar "${updated.name}".`);
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to update life pillar.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner, pillarsById, syncTodoMeta, taskLinks, todosById]);
+
+  const reorderPillar = useCallback(async (pillarId, delta) => {
+    const userId = currentUserId;
+    if (!userId) return false;
+    const index = activePillars.findIndex((item) => item.id === pillarId);
+    const targetIndex = index + delta;
+    if (index < 0 || targetIndex < 0 || targetIndex >= activePillars.length) return false;
+
+    const current = activePillars[index];
+    const neighbor = activePillars[targetIndex];
+    const currentOrder = current.sortOrder === neighbor.sortOrder ? index : current.sortOrder;
+    const neighborOrder = current.sortOrder === neighbor.sortOrder ? targetIndex : neighbor.sortOrder;
+
+    setSaving(true);
+    clearFeedback();
+    try {
+      const nowIso = new Date().toISOString();
+      const [resA, resB] = await Promise.all([
+        supabase.from('life_pillars').update({ sort_order: neighborOrder, updated_at: nowIso }).eq('id', current.id).eq('user_id', userId).select(LIFE_PILLAR_SELECT).single(),
+        supabase.from('life_pillars').update({ sort_order: currentOrder, updated_at: nowIso }).eq('id', neighbor.id).eq('user_id', userId).select(LIFE_PILLAR_SELECT).single(),
+      ]);
+      if (resA.error) throw resA.error;
+      if (resB.error) throw resB.error;
+      if (!isCurrentOwner(userId)) return false;
+      const updatedA = mapPillar(resA.data);
+      const updatedB = mapPillar(resB.data);
+      setPillars((prev) => prev.map((item) => {
+        if (item.id === updatedA.id) return updatedA;
+        if (item.id === updatedB.id) return updatedB;
+        return item;
+      }));
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to reorder pillars.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [activePillars, clearFeedback, currentUserId, isCurrentOwner]);
+
+  const archivePillar = useCallback(async (pillarId) => {
+    const userId = currentUserId;
+    const existing = pillarsById.get(pillarId);
+    if (!userId || !existing) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const nowIso = new Date().toISOString();
+      const { data, error: updateError } = await supabase
+        .from('life_pillars')
+        .update({ archived_at: nowIso, updated_at: nowIso })
+        .eq('id', pillarId)
+        .eq('user_id', userId)
+        .select(LIFE_PILLAR_SELECT)
+        .single();
+      if (updateError) throw updateError;
+      if (!isCurrentOwner(userId)) return false;
+      const updated = mapPillar(data);
+      setPillars((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice(`Archived "${existing.name}". Completed history stays in Yearly Done Wall.`);
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to archive pillar.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner, pillarsById]);
+
+  const createGoal = useCallback(async ({ pillarId, year, month = null, title, whyNote = '' }) => {
+    const userId = currentUserId;
+    const trimmedTitle = String(title || '').trim();
+    if (!userId || !pillarId || !trimmedTitle) return null;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const { data, error: insertError } = await supabase
+        .from('life_goals')
+        .insert({
+          user_id: userId,
+          pillar_id: pillarId,
+          year: Number(year),
+          month: month ? Number(month) : null,
+          title: trimmedTitle,
+          why_note: String(whyNote || '').trim(),
+          status: 'active',
+        })
+        .select(LIFE_GOAL_SELECT)
+        .single();
+      if (insertError) throw insertError;
+      if (!isCurrentOwner(userId)) return null;
+      const created = mapGoal(data);
+      setGoals((prev) => [...prev, created]);
+      return created;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to add goal.');
+      return null;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner]);
+
+  const updateGoal = useCallback(async (goalId, patch = {}) => {
+    const userId = currentUserId;
+    if (!userId || !goalId) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const updatePayload = { updated_at: new Date().toISOString() };
+      if (Object.prototype.hasOwnProperty.call(patch, 'title')) updatePayload.title = String(patch.title || '').trim();
+      if (Object.prototype.hasOwnProperty.call(patch, 'whyNote')) updatePayload.why_note = String(patch.whyNote || '').trim();
+      if (Object.prototype.hasOwnProperty.call(patch, 'status')) updatePayload.status = patch.status;
+      const { data, error: updateError } = await supabase
+        .from('life_goals')
+        .update(updatePayload)
+        .eq('id', goalId)
+        .eq('user_id', userId)
+        .select(LIFE_GOAL_SELECT)
+        .single();
+      if (updateError) throw updateError;
+      if (!isCurrentOwner(userId)) return false;
+      const updated = mapGoal(data);
+      setGoals((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to update goal.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner]);
+
+  const deleteGoal = useCallback(async (goalId) => {
+    const userId = currentUserId;
+    if (!userId || !goalId) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const { error: deleteError } = await supabase
+        .from('life_goals')
+        .delete()
+        .eq('id', goalId)
+        .eq('user_id', userId);
+      if (deleteError) throw deleteError;
+      if (!isCurrentOwner(userId)) return false;
+      setGoals((prev) => prev.filter((item) => item.id !== goalId));
+      setTaskLinks((prev) => prev.map((link) => (link.goalId === goalId ? { ...link, goalId: null } : link)));
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to delete goal.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner]);
+
+  const createLifeTask = useCallback(async ({
+    pillarId,
+    goalId = null,
+    year,
+    month,
+    title,
+    description = '',
+    dueDate = '',
+    remindAt = '',
+    reminderTimezone = '',
+    motivation = 'want',
+    projectId = null,
+  }) => {
+    const userId = currentUserId;
+    const pillar = pillarsById.get(pillarId);
+    const trimmedTitle = String(title || '').trim();
+    if (!userId || !pillar || !trimmedTitle) return null;
+    setSaving(true);
+    clearFeedback();
+    let createdTodoId = null;
+    try {
+      const insertPayload = {
+        user_id: userId,
+        project_id: projectId || null,
+        title: trimmedTitle,
+        description: String(description || '').trim(),
+        due_date: dueDate || null,
+        owner_text: '',
+        assignee_user_id: userId,
+        status: 'Open',
+        recurrence: null,
+        meta: buildLifePillarTodoMeta({}, pillar),
+      };
+
+      if (supportsRemindersRef.current) {
+        insertPayload.remind_at = remindAt || null;
+        insertPayload.reminder_timezone = remindAt ? (reminderTimezone || 'Europe/London') : null;
+        insertPayload.reminder_sent_at = null;
+      }
+
+      let todoRes = await supabase
+        .from('manual_todos')
+        .insert(insertPayload)
+        .select(supportsRemindersRef.current ? MANUAL_TODO_WITH_REMINDERS_SELECT : MANUAL_TODO_SELECT)
+        .single();
+
+      if (todoRes.error && supportsRemindersRef.current && isMissingSchemaFieldError(todoRes.error, TASK_REMINDER_MANUAL_TODO_FIELDS)) {
+        supportsRemindersRef.current = false;
+        delete insertPayload.remind_at;
+        delete insertPayload.reminder_timezone;
+        delete insertPayload.reminder_sent_at;
+        todoRes = await supabase
+          .from('manual_todos')
+          .insert(insertPayload)
+          .select(MANUAL_TODO_SELECT)
+          .single();
+      }
+
+      if (todoRes.error || !todoRes.data) throw (todoRes.error || new Error('Task create failed.'));
+      createdTodoId = todoRes.data.id;
+
+      const linkRes = await supabase
+        .from('life_task_links')
+        .insert({
+          todo_id: createdTodoId,
+          user_id: userId,
+          pillar_id: pillar.id,
+          goal_id: goalId || null,
+          plan_year: Number(year),
+          plan_month: Number(month),
+          motivation: motivation === 'must' ? 'must' : 'want',
+          kaizen_lane: 'Planned',
+        })
+        .select(LIFE_TASK_LINK_SELECT)
+        .single();
+
+      if (linkRes.error || !linkRes.data) {
+        await supabase.from('manual_todos').delete().eq('id', createdTodoId).eq('user_id', userId);
+        throw (linkRes.error || new Error('Unable to link task to pillar.'));
+      }
+
+      if (!isCurrentOwner(userId)) return null;
+      const mappedTodo = mapManualTodoRow(todoRes.data);
+      const mappedLink = mapTaskLink(linkRes.data);
+      setTodos((prev) => [mappedTodo, ...prev]);
+      setTaskLinks((prev) => [...prev, mappedLink]);
+      setNotice(`Added "${mappedTodo.title}" to ${pillar.name}.`);
+      return { todo: mappedTodo, link: mappedLink };
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to create task.');
+      return null;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner, pillarsById]);
+
+  const linkExistingTask = useCallback(async ({
+    todoId,
+    pillarId,
+    goalId = null,
+    year,
+    month,
+    motivation = 'want',
+  }) => {
+    const userId = currentUserId;
+    const pillar = pillarsById.get(pillarId);
+    const todo = todosById.get(todoId);
+    if (!userId || !pillar || !todo) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const { data, error: linkError } = await supabase
+        .from('life_task_links')
+        .insert({
+          todo_id: todoId,
+          user_id: userId,
+          pillar_id: pillarId,
+          goal_id: goalId || null,
+          plan_year: Number(year),
+          plan_month: Number(month),
+          motivation: motivation === 'must' ? 'must' : 'want',
+          kaizen_lane: 'Planned',
+        })
+        .select(LIFE_TASK_LINK_SELECT)
+        .single();
+      if (linkError) throw linkError;
+      if (!isCurrentOwner(userId)) return false;
+      const mappedLink = mapTaskLink(data);
+      setTaskLinks((prev) => [...prev.filter((item) => item.todoId !== todoId), mappedLink]);
+      await syncTodoMeta(todo, buildLifePillarTodoMeta(todo.meta, pillar));
+      setNotice(`Linked "${todo.title}" to ${pillar.name}.`);
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to link existing task.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner, pillarsById, syncTodoMeta, todosById]);
+
+  const updateLifeTaskLink = useCallback(async (todoId, patch = {}) => {
+    const userId = currentUserId;
+    const existing = taskLinks.find((item) => item.todoId === todoId);
+    if (!userId || !existing) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const nextPillarId = patch.pillarId || existing.pillarId;
+      const updatePayload = { updated_at: new Date().toISOString() };
+      if (Object.prototype.hasOwnProperty.call(patch, 'pillarId')) updatePayload.pillar_id = nextPillarId;
+      if (Object.prototype.hasOwnProperty.call(patch, 'goalId')) updatePayload.goal_id = patch.goalId || null;
+      else if (nextPillarId !== existing.pillarId) updatePayload.goal_id = null;
+      if (Object.prototype.hasOwnProperty.call(patch, 'planYear')) updatePayload.plan_year = Number(patch.planYear);
+      if (Object.prototype.hasOwnProperty.call(patch, 'planMonth')) updatePayload.plan_month = Number(patch.planMonth);
+      if (Object.prototype.hasOwnProperty.call(patch, 'motivation')) {
+        updatePayload.motivation = patch.motivation === 'must' ? 'must' : 'want';
+      }
+
+      const { data, error: updateError } = await supabase
+        .from('life_task_links')
+        .update(updatePayload)
+        .eq('todo_id', todoId)
+        .eq('user_id', userId)
+        .select(LIFE_TASK_LINK_SELECT)
+        .single();
+      if (updateError) throw updateError;
+      if (!isCurrentOwner(userId)) return false;
+      const updated = mapTaskLink(data);
+      setTaskLinks((prev) => prev.map((item) => (item.todoId === todoId ? updated : item)));
+      if (updated.pillarId !== existing.pillarId) {
+        const nextPillar = pillarsById.get(updated.pillarId);
+        const todo = todosById.get(todoId);
+        if (nextPillar && todo) {
+          await syncTodoMeta(todo, buildLifePillarTodoMeta(todo.meta, nextPillar));
+        }
+      }
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to update task link.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner, pillarsById, syncTodoMeta, taskLinks, todosById]);
+
+  const unlinkLifeTask = useCallback(async (todoId) => {
+    const userId = currentUserId;
+    if (!userId || !todoId) return false;
+    setSaving(true);
+    clearFeedback();
+    try {
+      const { error: deleteError } = await supabase
+        .from('life_task_links')
+        .delete()
+        .eq('todo_id', todoId)
+        .eq('user_id', userId);
+      if (deleteError) throw deleteError;
+      if (!isCurrentOwner(userId)) return false;
+      setTaskLinks((prev) => prev.filter((item) => item.todoId !== todoId));
+      const todo = todosById.get(todoId);
+      if (todo) {
+        await syncTodoMeta(todo, stripLifePillarTodoMeta(todo.meta));
+      }
+      setNotice('Task removed from Life Plan (the task itself stays in Tasks).');
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to unlink task.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner, syncTodoMeta, todosById]);
+
+  const toggleLifeTaskDone = useCallback(async (todo) => {
+    const userId = currentUserId;
+    if (!userId || !todo?._id) return false;
+    clearFeedback();
+
+    if (hasPlanPromotionLink(todo)) {
+      setError('This task is promoted to a Project Plan. Complete or reopen it inside Tasks.');
+      return false;
+    }
+    const nextStatus = todo.status === 'Done' ? 'Open' : 'Done';
+    if (todo.recurrence && nextStatus === 'Done') {
+      setError('Complete recurring tasks in Tasks so the next occurrence is created atomically.');
+      return false;
+    }
+
+    setSaving(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const { data, error: updateError } = await supabase
+        .from('manual_todos')
+        .update({
+          status: nextStatus,
+          completed_at: nextStatus === 'Done' ? nowIso : null,
+          updated_at: nowIso,
+        })
+        .eq('id', todo._id)
+        .eq('user_id', userId)
+        .select(supportsRemindersRef.current ? MANUAL_TODO_WITH_REMINDERS_SELECT : MANUAL_TODO_SELECT)
+        .single();
+      if (updateError) throw updateError;
+      if (!isCurrentOwner(userId)) return false;
+      const mapped = mapManualTodoRow(data);
+      setTodos((prev) => prev.map((item) => (item._id === mapped._id ? mapped : item)));
+      return true;
+    } catch (cause) {
+      if (isCurrentOwner(userId)) setError(cause?.message || 'Unable to update task status.');
+      return false;
+    } finally {
+      if (isCurrentOwner(userId)) setSaving(false);
+    }
+  }, [clearFeedback, currentUserId, isCurrentOwner]);
+
+  return {
+    profile,
+    pillars,
+    activePillars,
+    pillarsById,
+    goals,
+    taskLinks,
+    projects,
+    projectsById,
+    shoppingProjectIds,
+    todos,
+    todosById,
+    linkedTodoIds,
+    loading,
+    saving,
+    error,
+    notice,
+    schemaMissing,
+    reload: loadAll,
+    clearFeedback,
+    saveProfile,
+    seedStarterPillars,
+    createPillar,
+    updatePillar,
+    reorderPillar,
+    archivePillar,
+    createGoal,
+    updateGoal,
+    deleteGoal,
+    createLifeTask,
+    linkExistingTask,
+    updateLifeTaskLink,
+    unlinkLifeTask,
+    toggleLifeTaskDone,
+  };
+}

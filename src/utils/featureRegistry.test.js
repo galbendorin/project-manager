@@ -15,6 +15,7 @@ test('feature registry keeps household tools gated by route', () => {
   assert.equal(isHouseholdFeaturePath('/baby'), true);
   assert.equal(isHouseholdFeaturePath('/habits'), true);
   assert.equal(isHouseholdFeaturePath('/weight'), true);
+  assert.equal(isHouseholdFeaturePath('/life'), true);
   assert.equal(isHouseholdFeaturePath('/track'), false);
 });
 
@@ -42,6 +43,7 @@ test('feature registry resolves launch metadata without exposing household tools
     includeItilQuiz: true,
   });
   assert.deepEqual(householdLaunches.map((feature) => feature.id), [
+    'life-plan',
     'meal-planner',
     'shopping-list',
     'baby',

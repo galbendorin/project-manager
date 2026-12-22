@@ -7,6 +7,7 @@ const MealPlannerView = lazy(() => import('./MealPlannerView'));
 const BabyView = lazy(() => import('./BabyView'));
 const HabitsView = lazy(() => import('./HabitsView'));
 const WeightTrackerView = lazy(() => import('./WeightTrackerView'));
+const LifePlanView = lazy(() => import('./LifePlanView'));
 const ItilQuizView = lazy(() => import('./ItilQuizView'));
 const FinancePlannerView = lazy(() => import('./FinancePlannerView'));
 
@@ -190,6 +191,29 @@ export function AuthenticatedFinancePlannerShell({
       userEmail={userEmail}
     >
       <FinancePlannerView onGoToProjects={onGoToProjects} />
+    </AuthenticatedMiniToolShell>
+  );
+}
+
+export function AuthenticatedLifePlanShell({
+  currentUserId,
+  userEmail,
+  onGoToProjects,
+  onSignOut,
+  accentTheme,
+  onAccentThemeChange,
+}) {
+  return (
+    <AuthenticatedMiniToolShell
+      accentTheme={accentTheme}
+      fallbackLabel="Loading Life Plan..."
+      onAccentThemeChange={onAccentThemeChange}
+      onGoToProjects={onGoToProjects}
+      onSignOut={onSignOut}
+      title="Life Plan"
+      userEmail={userEmail}
+    >
+      <LifePlanView currentUserId={currentUserId} onGoToProjects={onGoToProjects} />
     </AuthenticatedMiniToolShell>
   );
 }

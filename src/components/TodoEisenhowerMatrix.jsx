@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { deadlineDescription, MATRIX_QUADRANTS, taskViewIdentity } from "../utils/todoEisenhower";
 import TaskRecurrenceIndicator, { taskRepeatLabel } from './TaskRecurrenceIndicator';
 import TaskReminderBadge from './TaskReminderBadge';
+import TaskLifePillarBadge from './TaskLifePillarBadge';
 import TaskChecklistBadge from "./TaskChecklistBadge";
 import { useTodoMatrixLayout } from '../hooks/useTodoMatrixLayout';
 import TodoQuadrantPanel from './TodoQuadrantPanel';
@@ -268,6 +269,7 @@ export default function TodoEisenhowerMatrix({
                           <span className={overdue ? 'task-overdue' : ''} title={deadlineDescription(todo,today)}>{todo.dueDate ? `${new Date(`${todo.dueDate}T12:00:00`).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}${overdue ? ' · Overdue' : dueToday ? ' · Today' : ''}` : 'No deadline'}</span>
                           <TaskRecurrenceIndicator recurrence={todo.recurrence} compact />
                           <TaskReminderBadge todo={todo} compact />
+                          <TaskLifePillarBadge todo={todo} compact />
                           <TaskChecklistBadge compact summary={getChecklistSummary?.(todo)} />
                         </div>
                         </div>

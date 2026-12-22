@@ -119,7 +119,7 @@ async function fixture(t, {
     isKnownAppRoute: appRouteManifest.isKnownAppRoute,
     saveLastAppPath() {}, clearLastProject(id) { clearedProjects.push(id); savedProject = null; }, loadLastProject: () => savedProject,
     supabase: { from: () => ({ select: () => ({ eq: (_field, id) => ({ maybeSingle: () => enqueue(`restore:${id}`) }) }) }) },
-    isHouseholdToolPath: value => ['/shopping', '/meals', '/baby', '/habits', '/weight'].includes(value),
+    isHouseholdToolPath: value => ['/shopping', '/meals', '/baby', '/habits', '/weight', '/life'].includes(value),
   });
   const render = () => {
     planHooks.begin(); appHooks.begin(); plan = renderPlan({ children: null }); const result = renderApp();

@@ -4,6 +4,7 @@ import { matrixPriorityForTask, taskViewIdentity } from '../utils/todoEisenhower
 import { formatDate } from '../utils/helpers';
 import TaskRecurrenceIndicator from './TaskRecurrenceIndicator';
 import TaskReminderBadge from './TaskReminderBadge';
+import TaskLifePillarBadge from './TaskLifePillarBadge';
 import { IconArrowDown, IconArrowUp } from './Icons';
 import TaskChecklistBadge from './TaskChecklistBadge';
 
@@ -210,6 +211,7 @@ const TodoBoardCard = ({
               <TaskChecklistBadge compact summary={getChecklistSummary?.(todo)} />
               <TaskRecurrenceIndicator recurrence={todo.recurrence} />
               <TaskReminderBadge todo={todo} />
+              <TaskLifePillarBadge todo={todo} compact />
             </div>
           </button>
 
