@@ -393,8 +393,10 @@ test('LifePlanView Kaizen Inbox captures, filters, promotes, drops, and restores
   await flush();
 
   assert.equal(bloodItem.status, 'promoted');
+  assert.equal(bloodItem.motivation, 'must');
   assert.equal(transport.stores.manual_todos.length, 1);
   assert.equal(transport.stores.life_task_links.length, 1);
+  assert.equal(transport.stores.life_task_links[0].motivation, 'must');
   assert.equal(transport.stores.manual_todos[0].title, 'Schedule blood test');
 });
 
@@ -509,9 +511,11 @@ test('LifePlanView supports Flow Lane editing and Month-End Rollover', async () 
   await flush();
   assert.match(textContent(root.toJSON()), /Carry me over/);
 
-  // Open Edit lanes modal, rename "Doing" -> "In Motion", remove "Waiting"
+  // Open Edit lanes modal, rename "Planned" -> "Backlog", "Doing" -> "In Motion", remove "Waiting"
   const editLanesBtn = findAll(root.toJSON(), (n) => n.type === 'button' && textContent(n) === 'Edit lanes')[0];
   await act(async () => { editLanesBtn.props.onClick(); });
+  const lane1Input = findAll(root.toJSON(), (n) => n.type === 'input' && n.props['aria-label'] === 'Lane 1 name')[0];
+  await act(async () => { lane1Input.props.onChange({ target: { value: 'Backlog' } }); });
   const lane2Input = findAll(root.toJSON(), (n) => n.type === 'input' && n.props['aria-label'] === 'Lane 2 name')[0];
   await act(async () => { lane2Input.props.onChange({ target: { value: 'In Motion' } }); });
   const removeWaitingBtn = findAll(root.toJSON(), (n) => n.type === 'button' && n.props['aria-label'] === 'Remove lane Waiting')[0];
@@ -520,8 +524,136 @@ test('LifePlanView supports Flow Lane editing and Month-End Rollover', async () 
   await act(async () => { await lanesForm.props.onSubmit({ preventDefault: () => {} }); });
   await flush();
 
-  assert.deepEqual([...transport.stores.life_profiles[0].kaizen_lanes], ['Planned', 'In Motion']);
+  assert.deepEqual([...transport.stores.life_profiles[0].kaizen_lanes], ['Backlog', 'In Motion']);
   assert.equal(transport.stores.life_task_links.find((l) => l.todo_id === 'todo-cur').kaizen_lane, 'In Motion');
-  // Task in removed "Waiting" lane migrates automatically to first lane ("Planned")
-  assert.equal(transport.stores.life_task_links.find((l) => l.todo_id === 'todo-prev-move').kaizen_lane, 'Planned');
+  // Task in removed "Waiting" lane migrates automatically to first lane ("Backlog")
+  assert.equal(transport.stores.life_task_links.find((l) => l.todo_id === 'todo-prev-move').kaizen_lane, 'Backlog');
+
+  // Switch back to By Pillar and add a task without touching the lane selector: must use "Backlog"
+  const pillarToggle = findAll(root.toJSON(), (n) => n.type === 'button' && textContent(n) === 'By Pillar')[0];
+  await act(async () => { pillarToggle.props.onClick(); });
+  await flush();
+  const addBtn = findAll(root.toJSON(), (n) => n.type === 'button' && textContent(n) === '+ Add task')[0];
+  await act(async () => { addBtn.props.onClick(); });
+  const taskInput = findAll(root.toJSON(), (n) => n.type === 'input' && n.props['aria-label'] === 'New task for Health')[0];
+  await act(async () => { taskInput.props.onChange({ target: { value: 'New lane default task' } }); });
+  const addForm = findAll(root.toJSON(), (n) => n.type === 'form' && textContent(n).includes('Save task'))[0];
+  await act(async () => { await addForm.props.onSubmit({ preventDefault: () => {} }); });
+  await flush();
+
+  const createdTodo = transport.stores.manual_todos.find((t) => t.title === 'New lane default task');
+  assert.ok(createdTodo);
+  assert.equal(
+    transport.stores.life_task_links.find((l) => l.todo_id === createdTodo.id).kaizen_lane,
+    'Backlog',
+  );
+});
+
+test('promoteInboxItem rolls back manual_todos and life_task_links when final inbox update fails', async () => {
+  const userId = 'user-1';
+  const nowIso = new Date().toISOString();
+  let failInboxUpdateOnce = true;
+  let seq = 1;
+  const stores = {
+    life_profiles: [],
+    life_pillars: [{
+      id: 'pillar-health',
+      user_id: userId,
+      name: 'Health',
+      why_statement: 'Energy',
+      color: '#10b981',
+      cadence: 'monthly',
+      linked_project_id: null,
+      sort_order: 0,
+      archived_at: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    }],
+    life_goals: [],
+    life_task_links: [],
+    life_inbox_items: [{
+      id: 'inbox-1',
+      user_id: userId,
+      title: 'Retry-safe task',
+      notes: '',
+      motivation: 'must',
+      mission_fit: 'aligned',
+      pillar_id: 'pillar-health',
+      drop_reason: '',
+      status: 'inbox',
+      promoted_todo_id: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    }],
+    projects: [],
+    manual_todos: [],
+  };
+
+  const applyFilters = (rows, filters = []) => rows.filter((row) => filters.every((f) => {
+    if (f.method === 'eq') return row[f.args[0]] === f.args[1];
+    if (f.method === 'is') return (row[f.args[0]] ?? null) === f.args[1];
+    return true;
+  }));
+
+  const transport = mockTransport((req) => {
+    const store = stores[req.table] || [];
+    if (req.operation === 'update' && req.table === 'life_inbox_items' && failInboxUpdateOnce) {
+      failInboxUpdateOnce = false;
+      return { data: null, error: { code: 'XX000', message: 'Simulated inbox update error' } };
+    }
+    let rows = [];
+    let total;
+    if (req.operation === 'insert') {
+      const row = { id: `id-${seq++}`, created_at: nowIso, updated_at: nowIso, archived_at: null, completed_at: null, ...req.payload };
+      store.push(row);
+      rows = [{ ...row }];
+    } else if (req.operation === 'update') {
+      const matched = applyFilters(store, req.filters);
+      matched.forEach((row) => Object.assign(row, req.payload));
+      rows = matched.map((r) => ({ ...r }));
+    } else if (req.operation === 'delete') {
+      const matched = new Set(applyFilters(store, req.filters));
+      stores[req.table] = store.filter((row) => !matched.has(row));
+      rows = [...matched];
+    } else {
+      const matched = applyFilters(store, req.filters).map((r) => ({ ...r }));
+      total = matched.length;
+      rows = Array.isArray(req.range) ? matched.slice(req.range[0], req.range[1] + 1) : matched;
+    }
+    if (req.single) return { data: rows[0] || null, error: null };
+    return { data: rows, ...(total !== undefined ? { count: total } : {}), error: null };
+  });
+
+  const load = await sourceModules(transport, { window: { setTimeout, clearTimeout } });
+  const LifePlanView = (await load('src/components/LifePlanView.jsx')).default;
+
+  let root;
+  await act(async () => {
+    root = create(React.createElement(LifePlanView, { currentUserId: userId, onGoToProjects: () => {} }));
+  });
+  await flush();
+
+  const inboxTab = findAll(root.toJSON(), (n) => n.type === 'button' && n.props.role === 'tab' && textContent(n).includes('Kaizen Inbox'))[0];
+  await act(async () => { inboxTab.props.onClick(); });
+  await flush();
+
+  const openPromoteBtn = findAll(root.toJSON(), (n) => n.type === 'button' && textContent(n) === 'Promote to Monthly Plan')[0];
+  await act(async () => { openPromoteBtn.props.onClick(); });
+  const form1 = findAll(root.toJSON(), (n) => n.type === 'form' && textContent(n).includes('Create task'))[0];
+  await act(async () => { await form1.props.onSubmit({ preventDefault: () => {} }); });
+  await flush();
+
+  // First attempt fails inbox update -> both todo and link must be rolled back!
+  assert.equal(stores.manual_todos.length, 0);
+  assert.equal(stores.life_task_links.length, 0);
+  assert.equal(stores.life_inbox_items[0].status, 'inbox');
+
+  // Retry succeeds with exactly 1 todo and 1 link!
+  const form2 = findAll(root.toJSON(), (n) => n.type === 'form' && textContent(n).includes('Create task'))[0];
+  await act(async () => { await form2.props.onSubmit({ preventDefault: () => {} }); });
+  await flush();
+
+  assert.equal(stores.manual_todos.length, 1);
+  assert.equal(stores.life_task_links.length, 1);
+  assert.equal(stores.life_inbox_items[0].status, 'promoted');
 });

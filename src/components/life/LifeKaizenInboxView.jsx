@@ -179,9 +179,18 @@ function InboxItemCard({
             type="button"
             disabled={saving || pillars.length === 0}
             onClick={() => {
-              if (!showPromote && !pillarId && pillars[0]) {
-                setPillarId(pillars[0].id);
-                setProjectId(pillars[0].linkedProjectId || '');
+              if (!showPromote) {
+                setMotivation(item.motivation === 'must' ? 'must' : 'want');
+                const nextPillarId = item.pillarId || pillarId || pillars[0]?.id || '';
+                if (nextPillarId) {
+                  setPillarId(nextPillarId);
+                  if (!projectId) {
+                    setProjectId(pillarsById.get(nextPillarId)?.linkedProjectId || '');
+                  }
+                }
+                if (!kaizenLanes.some((lane) => lane.toLowerCase() === String(kaizenLane || '').trim().toLowerCase())) {
+                  setKaizenLane(kaizenLanes[0] || DEFAULT_KAIZEN_LANES[0]);
+                }
               }
               setShowPromote((open) => !open);
               setShowDrop(false);

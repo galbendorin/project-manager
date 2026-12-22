@@ -44,6 +44,11 @@ function MonthlyPillarBlock({
   const [selectedExistingId, setSelectedExistingId] = useState('');
   const [localError, setLocalError] = useState('');
 
+  const effectiveKaizenLane = useMemo(() => {
+    const matched = kaizenLanes.find((lane) => lane.toLowerCase() === String(kaizenLane || '').trim().toLowerCase());
+    return matched || defaultLane;
+  }, [defaultLane, kaizenLane, kaizenLanes]);
+
   const pillarGoals = useMemo(
     () => goals.filter((goal) => goal.pillarId === pillar.id && goal.year === year && goal.status !== 'dropped'),
     [goals, pillar.id, year],
@@ -79,7 +84,7 @@ function MonthlyPillarBlock({
       remindAt,
       reminderTimezone,
       motivation,
-      kaizenLane: kaizenLane || defaultLane,
+      kaizenLane: effectiveKaizenLane,
       projectId: projectId || null,
     });
     if (created) {
@@ -185,7 +190,7 @@ function MonthlyPillarBlock({
               <span className="text-[11px] font-semibold text-slate-600">Flow lane</span>
               <select
                 aria-label="Task flow lane"
-                value={kaizenLane}
+                value={effectiveKaizenLane}
                 onChange={(event) => setKaizenLane(event.target.value)}
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 sm:text-sm"
               >

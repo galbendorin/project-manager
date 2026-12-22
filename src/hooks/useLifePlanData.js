@@ -1259,7 +1259,11 @@ export function useLifePlanData({ currentUserId } = {}) {
         .select(LIFE_INBOX_SELECT)
         .single();
 
-      if (inboxRes.error) throw inboxRes.error;
+      if (inboxRes.error || !inboxRes.data) {
+        await supabase.from('life_task_links').delete().eq('todo_id', createdTodoId).eq('user_id', userId);
+        await supabase.from('manual_todos').delete().eq('id', createdTodoId).eq('user_id', userId);
+        throw (inboxRes.error || new Error('Unable to mark inbox item promoted.'));
+      }
       if (!isCurrentOwner(userId)) return false;
 
       const mappedTodo = mapManualTodoRow(todoRes.data);
