@@ -26,8 +26,11 @@ const OWNED_TABLES = [
     'meal_library_meals', 'meal_plan_weeks', 'meal_plan_grocery_batches', 'baby_profiles',
     'baby_feed_entries', 'baby_nappy_entries', 'baby_sleep_blocks', 'baby_weight_entries',
     'habit_items', 'habit_entries', 'habit_reminders', 'weight_entries',
+    'life_pillars', 'life_goals', 'life_inbox_items',
   ].map((name) => ({ name })),
   { name: 'weight_tracker_settings', rowKey: 'user_id' },
+  { name: 'life_profiles', rowKey: 'user_id' },
+  { name: 'life_task_links', rowKey: 'todo_id' },
 ];
 
 // Finance user_id belongs to the household owner. Finance entitlement

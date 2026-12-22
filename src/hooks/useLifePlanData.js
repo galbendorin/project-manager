@@ -16,6 +16,7 @@ import {
   normalizeLifeColor,
   stripLifePillarTodoMeta,
 } from '../utils/lifePlan';
+import { readCompleteTodoRows } from '../utils/todoSourceLoading';
 
 const LIFE_PROFILE_SELECT = 'user_id, mission, vision, kaizen_lanes, created_at, updated_at';
 const LIFE_PILLAR_SELECT = 'id, user_id, name, why_statement, color, cadence, linked_project_id, sort_order, archived_at, created_at, updated_at';
@@ -23,6 +24,46 @@ const LIFE_GOAL_SELECT = 'id, user_id, pillar_id, year, month, title, why_note, 
 const LIFE_TASK_LINK_SELECT = 'todo_id, user_id, pillar_id, goal_id, plan_year, plan_month, motivation, kaizen_lane, created_at, updated_at';
 
 const LIFE_TABLE_NAMES = ['life_profiles', 'life_pillars', 'life_goals', 'life_task_links'];
+
+async function readCompleteKeyedRows(
+  makeQuery,
+  { keyField = 'id', pageSize = 500, maxRows = 100000, isActive = () => true } = {},
+) {
+  const rows = [];
+  const seen = new Set();
+  let expectedCount;
+  try {
+    while (true) {
+      if (!isActive()) return { data: [], count: 0, error: null, aborted: true };
+      const result = await makeQuery().range(rows.length, rows.length + pageSize - 1);
+      if (result.error) return result;
+      if (!Number.isInteger(result.count) || result.count < 0 || result.count > maxRows) {
+        return { error: new Error('The complete Life Plan dataset could not be confirmed. Retry loading.') };
+      }
+      if (expectedCount !== undefined && result.count !== expectedCount) {
+        return { error: new Error('Life Plan data changed while loading. Retry loading.') };
+      }
+      expectedCount = result.count;
+      if (!Array.isArray(result.data) || result.data.length > pageSize) {
+        return { error: new Error('Life Plan loading returned an incomplete response.') };
+      }
+      for (const row of result.data) {
+        const key = row?.[keyField];
+        if (!key || seen.has(key)) {
+          return { error: new Error('Life Plan data changed while paging. Retry loading.') };
+        }
+        seen.add(key);
+        rows.push(row);
+      }
+      if (rows.length === expectedCount) return { data: rows, count: expectedCount, error: null };
+      if (rows.length > expectedCount || !result.data.length) {
+        return { error: new Error('Life Plan loading was incomplete. Retry loading.') };
+      }
+    }
+  } catch (error) {
+    return { error };
+  }
+}
 
 const isMissingLifePlanTableError = (error) => {
   if (!error) return false;
@@ -102,23 +143,22 @@ export function useLifePlanData({ currentUserId } = {}) {
   const isCurrentOwner = useCallback((expectedUserId) => ownerRef.current === expectedUserId, []);
 
   const readManualTodos = useCallback(async (userId) => {
+    const runRead = (selectClause) => readCompleteTodoRows(() => supabase
+      .from('manual_todos')
+      .select(selectClause, { count: 'exact' })
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false }));
+
     const selectClause = supportsRemindersRef.current
       ? MANUAL_TODO_WITH_REMINDERS_SELECT
       : MANUAL_TODO_SELECT;
 
-    let response = await supabase
-      .from('manual_todos')
-      .select(selectClause)
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
+    let response = await runRead(selectClause);
 
     if (response.error && supportsRemindersRef.current && isMissingSchemaFieldError(response.error, TASK_REMINDER_MANUAL_TODO_FIELDS)) {
       supportsRemindersRef.current = false;
-      response = await supabase
-        .from('manual_todos')
-        .select(MANUAL_TODO_SELECT)
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
+      response = await runRead(MANUAL_TODO_SELECT);
     }
     return response;
   }, []);
@@ -136,13 +176,31 @@ export function useLifePlanData({ currentUserId } = {}) {
       const [profileRes, pillarsRes, goalsRes, linksRes, projectsRes, todosRes] = await Promise.all([
         supabase.from('life_profiles').select(LIFE_PROFILE_SELECT).eq('user_id', userId).maybeSingle(),
         supabase.from('life_pillars').select(LIFE_PILLAR_SELECT).eq('user_id', userId).order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
-        supabase.from('life_goals').select(LIFE_GOAL_SELECT).eq('user_id', userId).order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
-        supabase.from('life_task_links').select(LIFE_TASK_LINK_SELECT).eq('user_id', userId),
-        supabase.from('projects').select('id, name, user_id').eq('user_id', userId).order('name', { ascending: true }),
+        readCompleteTodoRows(() => supabase
+          .from('life_goals')
+          .select(LIFE_GOAL_SELECT, { count: 'exact' })
+          .eq('user_id', userId)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })),
+        readCompleteKeyedRows(
+          () => supabase
+            .from('life_task_links')
+            .select(LIFE_TASK_LINK_SELECT, { count: 'exact' })
+            .eq('user_id', userId)
+            .order('todo_id', { ascending: true }),
+          { keyField: 'todo_id', isActive: () => isCurrentOwner(userId) },
+        ),
+        readCompleteTodoRows(() => supabase
+          .from('projects')
+          .select('id, name, user_id', { count: 'exact' })
+          .eq('user_id', userId)
+          .order('name', { ascending: true })
+          .order('id', { ascending: true })),
         readManualTodos(userId),
       ]);
 
-      if (!isCurrentOwner(userId)) return;
+      if (!isCurrentOwner(userId) || linksRes?.aborted) return;
 
       const lifeError = profileRes.error || pillarsRes.error || goalsRes.error || linksRes.error;
       if (lifeError) {

@@ -140,6 +140,22 @@ test('exports only the caller’s own rows and scoped children, including pages 
       { id: 'feed-b', user_id: otherId, household_project_id: 'shared-household', notes: 'PRIVATE feed' },
     ],
     finance_profiles: [{ user_id: user.id }, { user_id: otherId, note: 'PRIVATE finance' }],
+    life_profiles: [{ user_id: user.id, mission: 'Own mission' }, { user_id: otherId, mission: 'PRIVATE mission' }],
+    life_pillars: [
+      { id: 'pillar-a', user_id: user.id, name: 'Health' },
+      { id: 'pillar-b', user_id: otherId, name: 'PRIVATE pillar' },
+    ],
+    life_goals: [
+      { id: 'goal-a', user_id: user.id, pillar_id: 'pillar-a', title: 'Run weekly' },
+      { id: 'goal-b', user_id: otherId, pillar_id: 'pillar-b', title: 'PRIVATE goal' },
+    ],
+    life_task_links: ['todo-1', 'todo-2', 'todo-3'].map((todo_id) => ({
+      todo_id, user_id: user.id, pillar_id: 'pillar-a', goal_id: 'goal-a', plan_year: 2026, plan_month: 12,
+    })).concat({ todo_id: 'todo-other', user_id: otherId, pillar_id: 'pillar-b', title: 'PRIVATE link' }),
+    life_inbox_items: [
+      { id: 'inbox-a', user_id: user.id, title: 'Sort reading list' },
+      { id: 'inbox-b', user_id: otherId, title: 'PRIVATE inbox' },
+    ],
     ...Object.fromEntries([
       'baby_sleep_entries', 'meal_plan_entries', 'meal_library_ingredients', 'weekly_timesheet_entries',
     ].map((table) => [table, [
@@ -163,6 +179,11 @@ test('exports only the caller’s own rows and scoped children, including pages 
   assert.deepEqual(payload.data.project_members, [{ id: 'membership-a', project_id: 'p-b', user_id: user.id, role: 'editor' }]);
   assert.equal(payload.data.manual_todos.length, 5);
   assert.equal(payload.data.baby_feed_entries.length, 1);
+  assert.deepEqual(payload.data.life_profiles, [{ user_id: user.id, mission: 'Own mission' }]);
+  assert.deepEqual(payload.data.life_pillars.map(({ id }) => id), ['pillar-a']);
+  assert.deepEqual(payload.data.life_goals.map(({ id }) => id), ['goal-a']);
+  assert.deepEqual(payload.data.life_task_links.map(({ todo_id }) => todo_id), ['todo-1', 'todo-2', 'todo-3']);
+  assert.deepEqual(payload.data.life_inbox_items.map(({ id }) => id), ['inbox-a']);
   assert.deepEqual(payload.data.meal_plan_entries, [{ id: 'meal_plan_entries-a' }]);
   assert.deepEqual(payload.unavailableTables, []);
   assert.doesNotMatch(JSON.stringify(payload), /PRIVATE|account-b|export_owner/);

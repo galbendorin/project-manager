@@ -31,7 +31,7 @@ test('read-only export independently restores exact bigint, decimal, JSON and re
         baby_sleep_entries: ', baby_id uuid REFERENCES public.baby_profiles(id), sleep_date date, start_minute integer, end_minute integer, notes text, version integer',
       }[name] || '';
       // projects must exist before dependent tables in the fixture's creation order.
-      if (name === 'projects') continue;
+      if (['projects', 'life_profiles', 'life_pillars', 'life_goals', 'life_task_links', 'life_inbox_items'].includes(name)) continue;
       await source.exec(`CREATE TABLE public.${identifier(name)}(id uuid PRIMARY KEY, user_id uuid REFERENCES auth.users(id)${extra.replaceAll(' REFERENCES public.projects(id)','')})`);
     }
     await source.exec('CREATE TABLE public.projects(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id),tasks jsonb,version bigint)');
@@ -39,6 +39,13 @@ test('read-only export independently restores exact bigint, decimal, JSON and re
       await source.exec(`ALTER TABLE public.${name} ADD FOREIGN KEY(project_id) REFERENCES public.projects(id)`);
     }
     await source.exec('ALTER TABLE public.task_card_checklist_items ADD FOREIGN KEY(checklist_id) REFERENCES public.task_card_checklists(id)');
+    await source.exec(`
+      CREATE TABLE public.life_profiles(user_id uuid PRIMARY KEY REFERENCES auth.users(id), mission text);
+      CREATE TABLE public.life_pillars(id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id), name text, linked_project_id uuid REFERENCES public.projects(id), UNIQUE(id, user_id));
+      CREATE TABLE public.life_goals(id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id), pillar_id uuid NOT NULL, title text, FOREIGN KEY(pillar_id, user_id) REFERENCES public.life_pillars(id, user_id));
+      CREATE TABLE public.life_task_links(todo_id uuid PRIMARY KEY REFERENCES public.manual_todos(id), user_id uuid NOT NULL REFERENCES auth.users(id), pillar_id uuid NOT NULL, goal_id uuid REFERENCES public.life_goals(id), FOREIGN KEY(pillar_id, user_id) REFERENCES public.life_pillars(id, user_id));
+      CREATE TABLE public.life_inbox_items(id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id), pillar_id uuid REFERENCES public.life_pillars(id), promoted_todo_id uuid REFERENCES public.manual_todos(id), title text);
+    `);
     await source.query('INSERT INTO auth.users VALUES ($1)',[owner]);
     await source.query(`INSERT INTO public.projects VALUES ($1,$2,$3::jsonb,9007199254740993)`,[project,owner,'[{"title":"Cumpărături","done":false,"amount":9007199254740993}]']);
     await source.query(`INSERT INTO public.manual_todos VALUES ($1,$2,$3,'Lapte',123456789.123456789,9007199254740993)`,[item,owner,project]);
@@ -53,6 +60,11 @@ test('read-only export independently restores exact bigint, decimal, JSON and re
     await source.query('INSERT INTO public.task_card_checklist_items VALUES ($1,$2,$3,$4,true)',[item,owner,project,parent]);
     await source.exec('ALTER TABLE public.task_eisenhower_preferences ADD COLUMN planned_day date, ADD COLUMN planned_start_minute integer, ADD COLUMN planned_duration_minutes integer');
     await source.query("INSERT INTO public.task_eisenhower_preferences(id,user_id,manual_todo_id,task_key,manual_quadrant,planned_day,planned_start_minute,planned_duration_minutes) VALUES($1,$2,$3,$4,'urgent_important','2026-10-05',600,90)",[item,owner,item,`manual:${item}`]);
+    await source.query("INSERT INTO public.life_profiles(user_id,mission) VALUES ($1,'Build calmly')",[owner]);
+    await source.query("INSERT INTO public.life_pillars(id,user_id,name,linked_project_id) VALUES ($1,$2,'Health',$3)",[parent,owner,project]);
+    await source.query("INSERT INTO public.life_goals(id,user_id,pillar_id,title) VALUES ($1,$2,$3,'Run weekly')",[item,owner,parent]);
+    await source.query("INSERT INTO public.life_task_links(todo_id,user_id,pillar_id,goal_id) VALUES ($1,$2,$3,$1)",[item,owner,parent]);
+    await source.query("INSERT INTO public.life_inbox_items(id,user_id,pillar_id,promoted_todo_id,title) VALUES ($1,$2,$3,$1,'Sort gear')",[item,owner,parent]);
     const tables = (await source.query(`SELECT c.relname AS name,
       (SELECT jsonb_agg(jsonb_build_object('name',a.attname,'type',format_type(a.atttypid,a.atttypmod),'nullable',not a.attnotnull) ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped) AS columns,
       (SELECT coalesce(jsonb_agg(jsonb_build_object('kind',con.contype,'columns',(SELECT jsonb_agg(a.attname ORDER BY k.ord) FROM unnest(con.conkey) WITH ORDINALITY k(num,ord) JOIN pg_attribute a ON a.attrelid=con.conrelid AND a.attnum=k.num),'parent_schema',pn.nspname,'parent_table',pc.relname,'parent_columns',(SELECT jsonb_agg(a.attname ORDER BY k.ord) FROM unnest(con.confkey) WITH ORDINALITY k(num,ord) JOIN pg_attribute a ON a.attrelid=con.confrelid AND a.attnum=k.num))), '[]'::jsonb) FROM pg_constraint con LEFT JOIN pg_class pc ON pc.oid=con.confrelid LEFT JOIN pg_namespace pn ON pn.oid=pc.relnamespace WHERE con.conrelid=c.oid) AS constraints
@@ -62,25 +74,33 @@ test('read-only export independently restores exact bigint, decimal, JSON and re
     const result = await source.exec(sql);
     bundle = result.flatMap(r=>r.rows).find(r=>r.household_backup)?.household_backup;
     assert.ok(bundle);
+    assert.equal(bundle.format, 'pmw-household-v4');
     assert.match(bundle.tables.find(t=>t.name==='task_eisenhower_preferences').rows_json, /2026-10-05/);
     const calendarRow = JSON.parse(bundle.tables.find(t=>t.name==='task_eisenhower_preferences').rows_json)[0];
     assert.equal(calendarRow.planned_start_minute, 600); assert.equal(calendarRow.planned_duration_minutes, 90);
     assert.match(bundle.tables.find(t=>t.name==='manual_todos').rows_json,/9007199254740993/);
     assert.match(bundle.tables.find(t=>t.name==='manual_todos').rows_json,/123456789\.123456789/);
+    assert.match(bundle.tables.find(t=>t.name==='life_profiles').rows_json,/Build calmly/);
+    assert.match(bundle.tables.find(t=>t.name==='life_task_links').rows_json, new RegExp(item));
     const report = await verifyBackup(bundle,()=>new PGlite());
     assert.equal(report.status,'passed');
-    assert.equal(report.totalRows,9);
+    assert.equal(report.totalRows,14);
     const exact = JSON.parse(bundle.tables.find(t=>t.name==='baby_sleep_entries').rows_json)[0];
     assert.equal(exact.start_minute,967); assert.equal(exact.end_minute,1003); assert.equal(exact.notes,'Woke during journey'); assert.equal(exact.version,2);
     assert.ok(report.relationships>4);
+    const lifeNames = ['life_goals','life_inbox_items','life_pillars','life_profiles','life_task_links'];
     const legacy=structuredClone(bundle);legacy.format='pmw-household-v1';
-    legacy.tables=legacy.tables.filter(t=>!['task_eisenhower_preferences','baby_sleep_entries'].includes(t.name));
-    legacy.schema=legacy.schema.filter(t=>!['task_eisenhower_preferences','baby_sleep_entries'].includes(t.name));
+    legacy.tables=legacy.tables.filter(t=>!['task_eisenhower_preferences','baby_sleep_entries',...lifeNames].includes(t.name));
+    legacy.schema=legacy.schema.filter(t=>!['task_eisenhower_preferences','baby_sleep_entries',...lifeNames].includes(t.name));
     assert.equal((await verifyBackup(legacy,()=>new PGlite())).totalRows,7);
     const v2=structuredClone(bundle);v2.format='pmw-household-v2';
-    v2.tables=v2.tables.filter(t=>t.name!=='baby_sleep_entries');
-    v2.schema=v2.schema.filter(t=>t.name!=='baby_sleep_entries');
+    v2.tables=v2.tables.filter(t=>!['baby_sleep_entries',...lifeNames].includes(t.name));
+    v2.schema=v2.schema.filter(t=>!['baby_sleep_entries',...lifeNames].includes(t.name));
     assert.equal((await verifyBackup(v2,()=>new PGlite())).totalRows,8);
+    const v3=structuredClone(bundle);v3.format='pmw-household-v3';
+    v3.tables=v3.tables.filter(t=>!lifeNames.includes(t.name));
+    v3.schema=v3.schema.filter(t=>!lifeNames.includes(t.name));
+    assert.equal((await verifyBackup(v3,()=>new PGlite())).totalRows,9);
     // A household export after the organisation migration excludes the
     // same owner's org projects and restores the personal rows and FK scope.
     const organization = '77777777-7777-4777-8777-777777777777';
@@ -94,13 +114,19 @@ test('read-only export independently restores exact bigint, decimal, JSON and re
     const organisationResults = await source.exec(exportSql(orgInventory, owner));
     const personalBundle = organisationResults.flatMap(r=>r.rows).find(r=>r.household_backup).household_backup;
     assert.ok(personalBundle.excluded_tables.includes('organizations'));
-    assert.equal((await verifyBackup(personalBundle,()=>new PGlite())).totalRows,9);
+    assert.equal((await verifyBackup(personalBundle,()=>new PGlite())).totalRows,14);
     const exportedProjects = personalBundle.tables.find(t=>t.name==='projects');
     assert.deepEqual(JSON.parse(exportedProjects.rows_json).map(p=>[p.id,p.organization_id]), [[project,null]]);
     const modifiedRows = exportedProjects.rows_json.replace('"organization_id": null', `"organization_id": "${organization}"`);
     const hash = (await source.query(`SELECT encode(sha256(convert_to(($1::jsonb -> 0)::text,'UTF8')),'hex') AS sha256`, [modifiedRows])).rows[0].sha256;
     Object.assign(exportedProjects, { rows_json: modifiedRows, sha256: hash });
     await assert.rejects(verifyBackup(personalBundle,()=>new PGlite()),/check constraint/i);
+    // A life task link targeting an org-project task must fail closed as a scope gap.
+    await source.query('INSERT INTO public.life_task_links(todo_id,user_id,pillar_id) VALUES ($1,$2,$1)', [parent, owner]);
+    const lifePartial = (await source.exec(exportSql(orgInventory, owner))).flatMap(r=>r.rows).find(r=>r.household_backup).household_backup;
+    assert.equal(lifePartial.scope_gaps.life_records_outside_owned_scope, 1);
+    await assert.rejects(verifyBackup(lifePartial,()=>new PGlite()),/life plan scope/i);
+    await source.query('DELETE FROM public.life_task_links WHERE todo_id=$1', [parent]);
     await source.query('DELETE FROM public.manual_todos WHERE id=$1', [parent]);
     // A shared-project entry cannot silently disappear from an owned timesheet.
     const otherOwner = '55555555-5555-4555-8555-555555555555';

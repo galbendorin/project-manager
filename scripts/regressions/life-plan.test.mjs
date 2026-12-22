@@ -39,6 +39,7 @@ function createFakeLifeTransport(userId = 'user-1') {
   const transport = mockTransport((req) => {
     const store = stores[req.table] || [];
     let rows = [];
+    let total;
     if (req.operation === 'insert') {
       const list = Array.isArray(req.payload) ? req.payload : [req.payload];
       rows = list.map((item) => {
@@ -77,13 +78,15 @@ function createFakeLifeTransport(userId = 'user-1') {
       stores[req.table] = store.filter((row) => !matched.has(row));
       rows = [...matched];
     } else {
-      rows = applyFilters(store, req.filters).map((r) => ({ ...r }));
+      const matched = applyFilters(store, req.filters).map((r) => ({ ...r }));
+      total = matched.length;
+      rows = Array.isArray(req.range) ? matched.slice(req.range[0], req.range[1] + 1) : matched;
     }
 
     if (req.single) {
       return { data: rows[0] || null, error: null };
     }
-    return { data: rows, error: null };
+    return { data: rows, ...(total !== undefined ? { count: total } : {}), error: null };
   });
   transport.stores = stores;
   return transport;
@@ -183,4 +186,115 @@ test('LifePlanView seeds starter pillars, saves mission, creates and completes m
   assert.match(doneText, /Life balance by pillar/);
   assert.match(doneText, /Book annual health check/);
   assert.match(doneText, /Health/);
+});
+
+test('LifePlanView paginates manual_todos past 500 rows so older linked active and done tasks remain visible', async () => {
+  const userId = 'user-1';
+  const transport = createFakeLifeTransport(userId);
+  const now = new Date();
+  const planYear = now.getFullYear();
+  const planMonth = now.getMonth() + 1;
+  const completedAt = now.toISOString();
+
+  transport.stores.life_pillars.push({
+    id: 'pillar-health',
+    user_id: userId,
+    name: 'Health',
+    why_statement: 'Stay energetic',
+    color: '#10b981',
+    cadence: 'monthly',
+    linked_project_id: 'proj-work',
+    sort_order: 0,
+    archived_at: null,
+    created_at: completedAt,
+    updated_at: completedAt,
+  });
+
+  // Seed 548 newer filler rows first so linked tasks sit on page 2 ([500, 999]).
+  for (let i = 0; i < 548; i += 1) {
+    transport.stores.manual_todos.push({
+      id: `filler-${i}`,
+      user_id: userId,
+      project_id: 'proj-work',
+      title: `Filler task ${i}`,
+      status: 'Open',
+      meta: {},
+      created_at: completedAt,
+      updated_at: completedAt,
+      completed_at: null,
+    });
+  }
+  transport.stores.manual_todos.push(
+    {
+      id: 'older-active',
+      user_id: userId,
+      project_id: 'proj-work',
+      title: 'Older active pillar task',
+      status: 'Open',
+      meta: { lifePillarId: 'pillar-health', lifePillarName: 'Health', lifePillarColor: '#10b981' },
+      created_at: '2026-01-02T09:00:00.000Z',
+      updated_at: '2026-01-02T09:00:00.000Z',
+      completed_at: null,
+    },
+    {
+      id: 'older-done',
+      user_id: userId,
+      project_id: 'proj-work',
+      title: 'Older completed pillar win',
+      status: 'Done',
+      meta: { lifePillarId: 'pillar-health', lifePillarName: 'Health', lifePillarColor: '#10b981' },
+      created_at: '2026-01-01T09:00:00.000Z',
+      updated_at: completedAt,
+      completed_at: completedAt,
+    },
+  );
+  transport.stores.life_task_links.push(
+    {
+      todo_id: 'older-active',
+      user_id: userId,
+      pillar_id: 'pillar-health',
+      goal_id: null,
+      plan_year: planYear,
+      plan_month: planMonth,
+      motivation: 'want',
+      kaizen_lane: 'Planned',
+    },
+    {
+      todo_id: 'older-done',
+      user_id: userId,
+      pillar_id: 'pillar-health',
+      goal_id: null,
+      plan_year: planYear,
+      plan_month: planMonth,
+      motivation: 'must',
+      kaizen_lane: 'Planned',
+    },
+  );
+
+  const load = await sourceModules(transport, {
+    window: { setTimeout, clearTimeout },
+  });
+  const LifePlanView = (await load('src/components/LifePlanView.jsx')).default;
+
+  let root;
+  await act(async () => {
+    root = create(React.createElement(LifePlanView, { currentUserId: userId, onGoToProjects: () => {} }));
+  });
+  await flush();
+  await flush();
+
+  const todoRanges = transport.calls
+    .filter((call) => call.table === 'manual_todos' && call.operation === 'select')
+    .map((call) => call.range);
+  assert.deepEqual(todoRanges, [[0, 499], [500, 999]]);
+
+  const monthlyTab = findAll(root.toJSON(), (n) => n.type === 'button' && textContent(n) === 'Monthly Plan')[0];
+  await act(async () => { monthlyTab.props.onClick(); });
+  await flush();
+  assert.match(textContent(root.toJSON()), /Older active pillar task/);
+
+  const doneTab = findAll(root.toJSON(), (n) => n.type === 'button' && textContent(n) === 'Yearly Done Wall')[0];
+  await act(async () => { doneTab.props.onClick(); });
+  await flush();
+  assert.match(textContent(root.toJSON()), /Older completed pillar win/);
 });
