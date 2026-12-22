@@ -494,3 +494,86 @@ test('getTodoCompletionDescriptor maps each Tasks source to the right underlying
     }
   );
 });
+
+test('buildLocalTodoUpdate and buildTodoUpdatePatch shift anchored reminders on dueDate change only', () => {
+  const anchoredTodo = {
+    _id: 'todo-anchored',
+    dueDate: '2026-03-27',
+    remindAt: '2026-03-27T09:00:00.000Z',
+    reminderTimezone: 'Europe/London',
+    reminderSentAt: '2026-03-27T09:01:00.000Z',
+    status: 'Open',
+  };
+  const updated = buildLocalTodoUpdate({
+    todo: anchoredTodo,
+    key: 'dueDate',
+    value: '2026-03-30',
+    userId: 'user-1',
+    ts: '2026-03-27T12:00:00.000Z',
+  });
+  assert.equal(updated.localUpdated.remindAt, '2026-03-30T08:00:00.000Z');
+  assert.equal(updated.localUpdated.reminderTimezone, 'Europe/London');
+  assert.equal(updated.localUpdated.reminderSentAt, '');
+
+  const patch = buildTodoUpdatePatch({
+    todo: anchoredTodo,
+    key: 'dueDate',
+    value: '2026-03-30',
+    normalizedRecurrence: null,
+    nextStatus: 'Open',
+    ts: '2026-03-27T12:00:00.000Z',
+  });
+  assert.equal(patch.due_date, '2026-03-30');
+  assert.equal(patch.remind_at, '2026-03-30T08:00:00.000Z');
+  assert.equal(patch.reminder_timezone, 'Europe/London');
+  assert.equal(patch.reminder_sent_at, null);
+
+  // Non-anchored reminder (set for a different day than dueDate) stays unchanged
+  const customReminderTodo = { ...anchoredTodo, remindAt: '2026-03-26T09:00:00.000Z' };
+  const kept = buildLocalTodoUpdate({
+    todo: customReminderTodo,
+    key: 'dueDate',
+    value: '2026-03-30',
+    userId: 'user-1',
+    ts: '2026-03-27T12:00:00.000Z',
+  });
+  assert.equal(kept.localUpdated.remindAt, '2026-03-26T09:00:00.000Z');
+  assert.equal(kept.localUpdated.reminderSentAt, '2026-03-27T09:01:00.000Z');
+});
+
+test('overdue recurring completion never places follow-up reminder in the past', () => {
+  const overdueTodo = {
+    _id: 'todo-anaf',
+    projectId: null,
+    title: 'ANAF',
+    dueDate: '2026-12-10',
+    owner: 'PM',
+    assigneeUserId: 'user-1',
+    status: 'Open',
+    recurrence: { type: 'weekdays', interval: 1 },
+    remindAt: '2026-12-10T09:00:00.000Z',
+    reminderTimezone: 'Europe/London',
+    reminderSentAt: '2026-12-10T09:01:00.000Z',
+  };
+  const ts = '2026-12-22T10:00:00.000Z'; // Tuesday 10:00Z -> next reminder must be Wed 2026-12-23 09:00Z
+  const result = buildLocalTodoUpdate({
+    todo: overdueTodo,
+    key: 'status',
+    value: 'Done',
+    userId: 'user-1',
+    ts,
+  });
+  assert.equal(result.followUpLocal.remindAt, '2026-12-23T09:00:00.000Z');
+  assert.equal(result.followUpLocal.reminderSentAt, '');
+
+  const insertPayload = buildRecurringFollowUpInsert({
+    userId: 'user-1',
+    localUpdated: { ...overdueTodo, completedAt: ts },
+    normalizedRecurrence: { type: 'weekdays', interval: 1 },
+    nextRecurringDueDate: '2026-12-11',
+    supportsExtendedFields: true,
+    supportsReminderFields: true,
+  });
+  assert.equal(insertPayload.remind_at, '2026-12-23T09:00:00.000Z');
+  assert.equal(insertPayload.reminder_sent_at, null);
+});

@@ -116,6 +116,12 @@ before(async () => {
     'utf8',
   );
   await db.exec(remindersSql);
+
+  const remindersV2Sql = await readFile(
+    new URL('../../supabase/migrations/20261222100000_recurring_task_reminders_v2.sql', import.meta.url),
+    'utf8',
+  );
+  await db.exec(remindersV2Sql);
 });
 
 after(async () => {
@@ -176,42 +182,85 @@ test('reminder trigger normalizes timezone, clears fields on null, and resets se
 
 test('recurring completion carries local wall-clock reminder across UK GMT->BST DST boundary', async () => {
   await asUser(userA, async () => {
-    // 2026-03-27 09:00 GMT == 09:00Z; next weekday is Monday 2026-03-30 09:00 BST == 08:00Z.
+    // 2027-03-26 09:00 GMT == 09:00Z; next weekday is Monday 2027-03-29 09:00 BST == 08:00Z.
     const inserted = await db.query(
       `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone, reminder_sent_at)
-       values ($1, 'Morning standup', '2026-03-27', '{"type":"weekdays","interval":1}'::jsonb, '2026-03-27T09:00:00Z', 'Europe/London', '2026-03-27T09:01:00Z')
+       values ($1, 'Morning standup', '2027-03-26', '{"type":"weekdays","interval":1}'::jsonb, '2027-03-26T09:00:00Z', 'Europe/London', '2027-03-26T09:01:00Z')
        returning id`,
       [userA],
     );
     const res = await db.query(
-      `select public.complete_recurring_manual_todo_v1($1::uuid, '2026-03-27'::date, '2026-03-27T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      `select public.complete_recurring_manual_todo_v1($1::uuid, '2027-03-26'::date, '2027-03-26T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
       [inserted.rows[0].id],
     );
     const followUp = res.rows[0].payload.follow_up_todo;
-    assert.equal(followUp.due_date, '2026-03-30');
+    assert.equal(followUp.due_date, '2027-03-29');
     assert.equal(followUp.reminder_timezone, 'Europe/London');
     assert.equal(followUp.reminder_sent_at, null);
-    assert.equal(new Date(followUp.remind_at).toISOString(), '2026-03-30T08:00:00.000Z');
+    assert.equal(new Date(followUp.remind_at).toISOString(), '2027-03-29T08:00:00.000Z');
   });
+});
+
+test('recurring completion advances overdue reminder strictly past completion time', async () => {
+  await asUser(userA, async () => {
+    // Completed Tuesday 2027-01-12 10:00Z after 09:00 wall-clock -> jumps past 16+ years to Wed 2027-01-13 09:00Z
+    const afterTime = await db.query(
+      `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone)
+       values ($1, 'ANAF overdue after', '2010-01-01', '{"type":"weekdays","interval":1}'::jsonb, '2010-01-01T09:00:00Z', 'Europe/London')
+       returning id`,
+      [userA],
+    );
+    const resAfter = await db.query(
+      `select public.complete_recurring_manual_todo_v1($1::uuid, '2027-01-12'::date, '2027-01-12T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      [afterTime.rows[0].id],
+    );
+    const followUpAfter = resAfter.rows[0].payload.follow_up_todo;
+    assert.equal(followUpAfter.reminder_sent_at, null);
+    assert.equal(new Date(followUpAfter.remind_at).toISOString(), '2027-01-13T09:00:00.000Z');
+
+    // Completed Tuesday 2027-01-12 08:00Z before 09:00 wall-clock -> schedules Tue 2027-01-12 09:00Z
+    const beforeTime = await db.query(
+      `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone)
+       values ($1, 'ANAF overdue before', '2010-01-01', '{"type":"weekdays","interval":1}'::jsonb, '2010-01-01T09:00:00Z', 'Europe/London')
+       returning id`,
+      [userA],
+    );
+    const resBefore = await db.query(
+      `select public.complete_recurring_manual_todo_v1($1::uuid, '2027-01-12'::date, '2027-01-12T08:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      [beforeTime.rows[0].id],
+    );
+    const followUpBefore = resBefore.rows[0].payload.follow_up_todo;
+    assert.equal(new Date(followUpBefore.remind_at).toISOString(), '2027-01-12T09:00:00.000Z');
+  });
+
+  const privs = (await db.query(`
+    select
+      has_function_privilege('anon', 'public.complete_recurring_manual_todo_v1(uuid, date, timestamptz, uuid, boolean, timestamptz)', 'execute') as anon_exec,
+      has_function_privilege('public', 'public.complete_recurring_manual_todo_v1(uuid, date, timestamptz, uuid, boolean, timestamptz)', 'execute') as public_exec,
+      has_function_privilege('authenticated', 'public.complete_recurring_manual_todo_v1(uuid, date, timestamptz, uuid, boolean, timestamptz)', 'execute') as auth_exec
+  `)).rows[0];
+  assert.equal(privs.anon_exec, false);
+  assert.equal(privs.public_exec, false);
+  assert.equal(privs.auth_exec, true);
 });
 
 test('recurring completion safely falls back to Europe/London for invalid timezone', async () => {
   await asUser(userA, async () => {
     const inserted = await db.query(
       `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone)
-       values ($1, 'Invalid tz task', '2026-03-27', '{"type":"weekly","interval":1}'::jsonb, '2026-03-27T09:00:00Z', 'Not/A_Zone')
+       values ($1, 'Invalid tz task', '2027-03-26', '{"type":"weekly","interval":1}'::jsonb, '2027-03-26T09:00:00Z', 'Not/A_Zone')
        returning id`,
       [userA],
     );
     const res = await db.query(
-      `select public.complete_recurring_manual_todo_v1($1::uuid, '2026-03-27'::date, '2026-03-27T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      `select public.complete_recurring_manual_todo_v1($1::uuid, '2027-03-26'::date, '2027-03-26T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
       [inserted.rows[0].id],
     );
     const followUp = res.rows[0].payload.follow_up_todo;
-    assert.equal(followUp.due_date, '2026-04-03');
+    assert.equal(followUp.due_date, '2027-04-02');
     assert.equal(followUp.reminder_timezone, 'Europe/London');
     assert.equal(followUp.reminder_sent_at, null);
-    assert.equal(new Date(followUp.remind_at).toISOString(), '2026-04-03T08:00:00.000Z');
+    assert.equal(new Date(followUp.remind_at).toISOString(), '2027-04-02T08:00:00.000Z');
   });
 });
 

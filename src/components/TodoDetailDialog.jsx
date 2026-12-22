@@ -3,7 +3,10 @@ import { formatDate, getCurrentDate } from '../utils/helpers';
 import {
   buildQuickReminderIso,
   buildReminderIsoFromLocalInputs,
+  formatTaskReminderBadge,
   getBrowserTimeZone,
+  isTomorrowWeekend,
+  normalizeTaskRecurrence,
   parseReminderDateTimeInputs,
 } from '../utils/taskReminders';
 import TaskCardChecklistPanel from './TaskCardChecklistPanel';
@@ -118,6 +121,15 @@ export default function TodoDetailDialog({
               <span>Reminder</span>
               <TaskReminderBadge todo={todo} />
             </div>
+            {(() => {
+              const badge = !completed && todo.remindAt ? formatTaskReminderBadge(todo) : null;
+              if (!badge?.isRecurring) return null;
+              return (
+                <p className="text-[11px] text-slate-600">
+                  Repeats {badge.recurrenceLabel} at {badge.timeText} · {badge.text}
+                </p>
+              );
+            })()}
             {editSchedule ? (
               <>
                 <div className="task-reminder-editor-inputs">
@@ -140,7 +152,14 @@ export default function TodoDetailDialog({
                 </div>
                 <div className="task-reminder-presets">
                   <button type="button" onClick={() => applyReminderPreset('in-1h')}>+1h</button>
-                  <button type="button" onClick={() => applyReminderPreset('tomorrow-9')}>Tomorrow 09:00</button>
+                  {(() => {
+                    const useNextWeekday = normalizeTaskRecurrence(todo.recurrence)?.type === 'weekdays' && isTomorrowWeekend(new Date(), getBrowserTimeZone());
+                    return (
+                      <button type="button" onClick={() => applyReminderPreset(useNextWeekday ? 'next-weekday-9' : 'tomorrow-9')}>
+                        {useNextWeekday ? 'Next weekday 09:00' : 'Tomorrow 09:00'}
+                      </button>
+                    );
+                  })()}
                   {(todo.remindAt || reminderDate || reminderTime) ? (
                     <button type="button" onClick={clearReminder}>Clear reminder</button>
                   ) : null}

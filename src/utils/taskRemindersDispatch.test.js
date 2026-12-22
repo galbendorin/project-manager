@@ -59,14 +59,41 @@ const createStubSupabase = ({
           const remindFilter = filters.find((f) => f.col === 'remind_at')?.val;
           const statusFilter = filters.find((f) => f.col === 'status')?.val;
           const sentFilter = filters.find((f) => f.col === 'reminder_sent_at');
+          const updatedAtFilter = filters.find((f) => f.col === 'updated_at');
           if (statusFilter && todo.status !== statusFilter) return Promise.resolve({ data: [], error: null });
           if (remindFilter && todo.remind_at !== remindFilter) return Promise.resolve({ data: [], error: null });
           if (sentFilter && sentFilter.op === 'is' && (todo.reminder_sent_at ?? null) !== sentFilter.val) {
             return Promise.resolve({ data: [], error: null });
           }
+          if (sentFilter && sentFilter.op === 'eq' && (todo.reminder_sent_at ?? null) !== sentFilter.val) {
+            return Promise.resolve({ data: [], error: null });
+          }
+          if (updatedAtFilter && updatedAtFilter.op === 'eq' && todo.updated_at !== updatedAtFilter.val) {
+            return Promise.resolve({ data: [], error: null });
+          }
+          if (updatedAtFilter && updatedAtFilter.op === 'is' && (todo.updated_at ?? null) !== updatedAtFilter.val) {
+            return Promise.resolve({ data: [], error: null });
+          }
+          const isReschedule = Object.prototype.hasOwnProperty.call(payload, 'remind_at');
+          if (isReschedule) {
+            todo.remind_at = payload.remind_at;
+          }
           todo.reminder_sent_at = payload.reminder_sent_at;
-          claimUpdates.push({ id: idFilter, phase: 'claim', value: payload.reminder_sent_at });
-          return Promise.resolve({ data: [{ id: idFilter }], error: null });
+          claimUpdates.push({
+            id: idFilter,
+            phase: isReschedule ? 'reschedule' : 'claim',
+            value: payload.reminder_sent_at,
+            ...(isReschedule ? { remindAt: payload.remind_at } : {}),
+          });
+          return Promise.resolve({
+            data: [{
+              id: idFilter,
+              updated_at: todo.updated_at,
+              recurrence: todo.recurrence,
+              reminder_timezone: todo.reminder_timezone,
+            }],
+            error: null,
+          });
         }
         return chain;
       },
@@ -290,4 +317,195 @@ test('taskRemindersDispatch enforces access checks, stale window, claims atomica
   const rolledBack = todos.find((t) => t.id === 'todo-fail-rollback');
   assert.equal(rolledBack.reminder_sent_at, null);
   assert.ok(todos.find((t) => t.id === 'todo-private-ok').reminder_sent_at);
+});
+
+test('taskRemindersDispatch Option B auto-reschedules recurring tasks on send and self-heals stale/already-sent rows', async () => {
+  // Friday 2026-12-25 09:05Z (weekdays task due 09:00Z -> next is Mon 2026-12-28 09:00Z)
+  const now = new Date('2026-12-25T09:05:00.000Z');
+  const todos = [
+    {
+      id: 'rec-due-weekdays',
+      user_id: 'user-a',
+      assignee_user_id: 'user-a',
+      project_id: null,
+      title: 'ANAF',
+      status: 'Open',
+      due_date: '2026-12-25',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-25T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: null,
+    },
+    {
+      id: 'rec-due-fail',
+      user_id: 'user-b',
+      assignee_user_id: 'user-b',
+      project_id: null,
+      title: 'Transient fail recurring',
+      status: 'Open',
+      due_date: '2026-12-25',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-25T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: null,
+    },
+    {
+      id: 'rec-stale-unsent',
+      user_id: 'user-a',
+      assignee_user_id: 'user-a',
+      project_id: null,
+      title: 'Missed recurring',
+      status: 'Open',
+      due_date: '2026-12-10',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-10T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: null,
+    },
+    {
+      id: 'rec-already-sent',
+      user_id: 'user-a',
+      assignee_user_id: 'user-a',
+      project_id: null,
+      title: 'Already sent recurring',
+      status: 'Open',
+      due_date: '2026-12-24',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-24T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: '2026-12-24T09:01:00.000Z',
+    },
+    {
+      id: 'rec-unauth',
+      user_id: 'user-a',
+      assignee_user_id: 'user-c',
+      project_id: null,
+      title: 'Unauthorized recurring',
+      status: 'Open',
+      due_date: '2026-12-24',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-24T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: '2026-12-24T09:01:00.000Z',
+    },
+    {
+      id: 'one-time-sent',
+      user_id: 'user-a',
+      assignee_user_id: 'user-a',
+      project_id: null,
+      title: 'One-time task',
+      status: 'Open',
+      due_date: '2026-12-25',
+      recurrence: null,
+      remind_at: '2026-12-25T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: null,
+    },
+  ];
+  const subscriptions = [
+    { id: 's1', user_id: 'user-a', endpoint: 'https://push.test/a', subscription: { endpoint: 'https://push.test/a' }, is_active: true },
+    { id: 's2', user_id: 'user-b', endpoint: 'https://push.test/b', subscription: { endpoint: 'https://push.test/b' }, is_active: true },
+  ];
+  const sentBodies = [];
+  const supabase = createStubSupabase({ todos, subscriptions });
+  const dispatch = createTaskRemindersDispatcher({
+    supabase,
+    now: () => now,
+    windowMinutes: 120,
+    isPushConfigured: () => true,
+    sendPush: async ({ subscription, payload }) => {
+      if (subscription.endpoint === 'https://push.test/b') {
+        const err = new Error('Server error');
+        err.statusCode = 500;
+        throw err;
+      }
+      sentBodies.push(payload.body);
+      return {};
+    },
+    deactivatePush: async () => {},
+  });
+
+  const result = await dispatch();
+  assert.equal(result.ok, true);
+  assert.equal(result.sent, 2);
+  assert.equal(result.failed, 1);
+  assert.equal(result.rescheduled, 3);
+  assert.equal(result.advancedStale, 2);
+  assert.equal(result.skippedUnauthorized, 1);
+  assert.deepEqual(sentBodies.sort(), ['ANAF', 'One-time task']);
+
+  // Recurring due task fired AND auto-rescheduled to Monday 09:00Z with cleared reminder_sent_at
+  const dueRec = todos.find((t) => t.id === 'rec-due-weekdays');
+  assert.equal(dueRec.remind_at, '2026-12-28T09:00:00.000Z');
+  assert.equal(dueRec.reminder_sent_at, null);
+
+  // Transient failure rolled back sent_at WITHOUT advancing remind_at
+  const failedRec = todos.find((t) => t.id === 'rec-due-fail');
+  assert.equal(failedRec.remind_at, '2026-12-25T09:00:00.000Z');
+  assert.equal(failedRec.reminder_sent_at, null);
+
+  // Stale unsent recurring fast-forwarded without sending an old push
+  const staleRec = todos.find((t) => t.id === 'rec-stale-unsent');
+  assert.equal(staleRec.remind_at, '2026-12-28T09:00:00.000Z');
+  assert.equal(staleRec.reminder_sent_at, null);
+
+  // Already-sent open recurring self-healed to Monday 09:00Z
+  const alreadySentRec = todos.find((t) => t.id === 'rec-already-sent');
+  assert.equal(alreadySentRec.remind_at, '2026-12-28T09:00:00.000Z');
+  assert.equal(alreadySentRec.reminder_sent_at, null);
+
+  // Unauthorized recurring task was NOT touched
+  const unauthRec = todos.find((t) => t.id === 'rec-unauth');
+  assert.equal(unauthRec.remind_at, '2026-12-24T09:00:00.000Z');
+  assert.equal(unauthRec.reminder_sent_at, '2026-12-24T09:01:00.000Z');
+
+  // One-time task stays marked sent and does NOT reschedule
+  const oneTime = todos.find((t) => t.id === 'one-time-sent');
+  assert.equal(oneTime.remind_at, '2026-12-25T09:00:00.000Z');
+  assert.ok(oneTime.reminder_sent_at);
+});
+
+test('taskRemindersDispatch skips recurring reschedule if task updated_at changed mid-send', async () => {
+  const now = new Date('2026-12-25T09:05:00.000Z');
+  const todos = [
+    {
+      id: 'rec-race-edit',
+      user_id: 'user-a',
+      assignee_user_id: 'user-a',
+      project_id: null,
+      title: 'ANAF switched to one-time',
+      status: 'Open',
+      due_date: '2026-12-25',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-25T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: null,
+      updated_at: '2026-12-25T08:00:00.000Z',
+    },
+  ];
+  const subscriptions = [
+    { id: 's1', user_id: 'user-a', endpoint: 'https://push.test/a', subscription: { endpoint: 'https://push.test/a' }, is_active: true },
+  ];
+  const supabase = createStubSupabase({ todos, subscriptions });
+  const dispatch = createTaskRemindersDispatcher({
+    supabase,
+    now: () => now,
+    windowMinutes: 120,
+    isPushConfigured: () => true,
+    sendPush: async () => {
+      // Simulate user switching repeat from Weekdays to One-time while push is in flight.
+      todos[0].recurrence = null;
+      todos[0].updated_at = '2026-12-25T09:05:01.000Z';
+      return {};
+    },
+    deactivatePush: async () => {},
+  });
+
+  const result = await dispatch();
+  assert.equal(result.sent, 1);
+  assert.equal(result.rescheduled, 0);
+  assert.equal(result.skippedRace, 1);
+  assert.equal(todos[0].recurrence, null);
+  assert.equal(todos[0].remind_at, '2026-12-25T09:00:00.000Z');
+  assert.ok(todos[0].reminder_sent_at);
 });

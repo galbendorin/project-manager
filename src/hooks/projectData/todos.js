@@ -1,5 +1,10 @@
 import { getCurrentDate, getNextRecurringDueDate } from '../../utils/helpers.js';
-import { computeNextRecurringReminderIso } from '../../utils/taskReminders.js';
+import {
+  advanceRecurringReminderIso,
+  computeNextRecurringReminderIso,
+  getBrowserTimeZone,
+  shiftReminderToDueDateIso,
+} from '../../utils/taskReminders.js';
 import { createManualTodoId, normalizeTodoRecurrence } from './manualTodoUtils.js';
 
 export const createLocalManualTodo = ({ todoData = {}, projectId, userId, ts }) => {
@@ -48,7 +53,20 @@ export const buildLocalTodoUpdate = ({ todo, key, value, userId, ts }) => {
 
   if (key === 'title') localUpdated.title = value;
   if (key === 'description') localUpdated.description = value;
-  if (key === 'dueDate') localUpdated.dueDate = value;
+  if (key === 'dueDate') {
+    const shifted = shiftReminderToDueDateIso(
+      todo.remindAt,
+      todo.dueDate,
+      value,
+      todo.reminderTimezone || getBrowserTimeZone(),
+    );
+    localUpdated.dueDate = value;
+    if (shifted) {
+      localUpdated.remindAt = shifted.remindAt;
+      localUpdated.reminderTimezone = shifted.reminderTimezone;
+      localUpdated.reminderSentAt = '';
+    }
+  }
   if (key === 'owner') localUpdated.owner = value;
   if (key === 'projectId') { localUpdated.projectId = value || null; localUpdated.kanbanColumnId = null; }
   if (key === 'assigneeUserId') localUpdated.assigneeUserId = value || null;
@@ -87,11 +105,19 @@ export const buildLocalTodoUpdate = ({ todo, key, value, userId, ts }) => {
     localUpdated.completedAt = value === 'Done' ? (todo.completedAt || ts) : '';
   }
 
+  const referenceNow = ts ? new Date(ts) : new Date();
   const nextRecurringDueDate = transitionedToDone && normalizedRecurrence
     ? getNextRecurringDueDate(localUpdated.dueDate, normalizedRecurrence, getCurrentDate())
     : '';
   const nextRecurringRemindAt = transitionedToDone && normalizedRecurrence && localUpdated.remindAt
-    ? (computeNextRecurringReminderIso(localUpdated.remindAt, nextRecurringDueDate, localUpdated.reminderTimezone) || '')
+    ? (
+      advanceRecurringReminderIso(localUpdated.remindAt, normalizedRecurrence, {
+        now: referenceNow,
+        timeZone: localUpdated.reminderTimezone,
+        anchorDate: nextRecurringDueDate,
+      })
+      || ''
+    )
     : '';
 
   let followUpLocal = null;
@@ -139,7 +165,20 @@ export const buildTodoUpdatePatch = ({ todo, key, value, normalizedRecurrence, n
   const patch = { updated_at: ts };
   if (key === 'title') patch.title = value || '';
   if (key === 'description') patch.description = value || '';
-  if (key === 'dueDate') patch.due_date = value || null;
+  if (key === 'dueDate') {
+    patch.due_date = value || null;
+    const shifted = shiftReminderToDueDateIso(
+      todo?.remindAt,
+      todo?.dueDate,
+      value,
+      todo?.reminderTimezone || getBrowserTimeZone(),
+    );
+    if (shifted) {
+      patch.remind_at = shifted.remindAt;
+      patch.reminder_timezone = shifted.reminderTimezone;
+      patch.reminder_sent_at = null;
+    }
+  }
   if (key === 'owner') patch.owner_text = value || '';
   if (key === 'projectId') { patch.project_id = value || null; patch.kanban_column_id = null; }
   if (key === 'assigneeUserId') patch.assignee_user_id = value || null;
@@ -182,6 +221,7 @@ export const buildRecurringFollowUpInsert = ({
   nextRecurringDueDate,
   supportsExtendedFields = true,
   supportsReminderFields = false,
+  referenceNow = new Date(),
 }) => {
   const payload = {
     user_id: userId,
@@ -202,11 +242,15 @@ export const buildRecurringFollowUpInsert = ({
   }
 
   if (supportsReminderFields && localUpdated.remindAt) {
-    const nextRemindAt = computeNextRecurringReminderIso(
-      localUpdated.remindAt,
-      nextRecurringDueDate,
-      localUpdated.reminderTimezone,
-    );
+    const completedDate = localUpdated.completedAt ? new Date(localUpdated.completedAt) : null;
+    const effectiveNow = (completedDate && completedDate.getTime() > referenceNow.getTime())
+      ? completedDate
+      : referenceNow;
+    const nextRemindAt = advanceRecurringReminderIso(localUpdated.remindAt, normalizedRecurrence, {
+      now: effectiveNow,
+      timeZone: localUpdated.reminderTimezone,
+      anchorDate: nextRecurringDueDate,
+    });
     payload.remind_at = nextRemindAt || null;
     payload.reminder_timezone = nextRemindAt ? (localUpdated.reminderTimezone || null) : null;
     payload.reminder_sent_at = null;
