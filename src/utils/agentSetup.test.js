@@ -103,6 +103,10 @@ test('all .agents/agents/*.md files declare valid Antigravity tool names', () =>
     assert.match(frontmatter, /^description:\s*\S+/m, `${entry} missing description`);
     assert.match(frontmatter, /^subagent:\s*true/m, `${entry} must set subagent: true`);
 
+    if (entry === 'reviewer.md') {
+      assert.match(frontmatter, /^model:\s*pro$/m, 'reviewer.md must declare model: pro');
+    }
+
     const tools = parseToolsFromFrontmatter(frontmatter, filePath);
     assert.ok(tools.length > 0, `${entry} must declare at least one tool`);
     for (const tool of tools) {
@@ -116,6 +120,15 @@ test('all .agents/agents/*.md files declare valid Antigravity tool names', () =>
       );
     }
   }
+});
+
+test('.coderabbit.yaml configures assertive PR reviews and path instructions', () => {
+  const configPath = path.join(repoRoot, '.coderabbit.yaml');
+  assert.ok(fs.existsSync(configPath), '.coderabbit.yaml must exist at repository root');
+  const content = fs.readFileSync(configPath, 'utf8');
+  assert.match(content, /^reviews:\s*$/m);
+  assert.match(content, /^\s+path_instructions:\s*$/m);
+  assert.match(content, /^\s+profile:\s*assertive\s*$/m);
 });
 
 test('.agents/skills and .codex/skills define identical skills byte-for-byte', () => {

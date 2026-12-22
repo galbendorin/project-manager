@@ -36,13 +36,20 @@ Follow `.agents/rules/pm-workspace-peer-review.md`:
 - For jump/scroll shortcuts: test both a changed selection and the same selection after real scrolling, plus an out-of-range target.
 - Keep verification strictly on isolated local fixtures—never mutate live/production data unless explicitly authorized.
 
-## 4. Pre-Merge Hosted Gate
+## 4. Cold `pro` Reviewer Audit (Pre-PR)
+Before pushing or opening a PR for code changes:
+1. Run the read-only `reviewer` subagent (`Model: "pro"`) against `git diff origin/main...HEAD`.
+2. Verify it explicitly checks rollback/atomicity, stale mounted React state, Supabase pagination (1,000-row cap), backup/export/deletion parity, B2B/RLS/grant guardrails, and mobile `390px` / `Europe/London` DST edge cases.
+3. Fix any valid `P1`/`P2` findings, re-run affected tests, and re-run the `reviewer` audit on the updated diff.
+
+## 5. Pre-Merge Hosted Gate
 Before merging any PR:
 1. Check `gh pr view <num> --json headRefOid,statusCheckRollup` and `gh pr checks <num>`.
 2. Confirm every required hosted GitHub Actions check (`CI` / `test-and-build`, and `Shopping SQL contract` if triggered) plus `Vercel` preview (`project-manager-app`) finished `SUCCESS` for the **exact current PR head SHA**.
-3. If any hosted check is pending or failing, pause and report it before merging.
+3. Inspect CodeRabbit (`coderabbitai[bot]`) reviews and inline comments on the PR (`gh api repos/galbendorin/project-manager/pulls/<num>/reviews` and `comments`) and resolve any valid findings before merging.
+4. If any hosted check is pending or failing, pause and report it before merging.
 
-## 5. Post-Merge Gate on `main`
+## 6. Post-Merge Gate on `main`
 Immediately after merging into `main`:
 1. Capture the exact merge commit SHA on `main` (`gh pr view <num> --json mergeCommit`).
 2. Watch the `CI` push run on `main` for that merge SHA (`gh run list --branch main --workflow ci.yml --limit 5` + `gh run watch <run-id> --exit-status`).

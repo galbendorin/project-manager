@@ -61,7 +61,7 @@
 ## Recommended Agent Flow
 - Use `repo_explorer` first when the owning files are not obvious.
 - Use `design_partner` before or during larger UI polish work.
-- Use `reviewer` for risky changes, regressions, or pre-push checks.
+- **Mandatory before opening or finalizing any code PR**: Run a cold `reviewer` subagent audit (`Model: "pro"`) against the full branch diff (`git diff origin/main...HEAD`), fix any valid `P1`/`P2` findings, and re-run the `reviewer` audit after those fixes. Automated PR reviews are also configured via `.coderabbit.yaml`.
 - Use `browser_debugger` when a layout or interaction issue needs reproduction evidence.
 
 ## Permanent Architecture & Safety Guardrails
