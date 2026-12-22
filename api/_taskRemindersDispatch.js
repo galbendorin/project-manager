@@ -7,13 +7,16 @@ import {
 } from './_webPush.js';
 import {
   DEFAULT_TASK_REMINDER_WINDOW_MINUTES,
+  advanceRecurringReminderIso,
   isTaskReminderDue,
+  normalizeTaskRecurrence,
 } from '../src/utils/taskReminders.js';
 
 const PERMANENT_PUSH_FAILURE_CODES = new Set([404, 410]);
 const DEFAULT_PAGE_SIZE = 500;
 const DEFAULT_ID_CHUNK_SIZE = 200;
 const REMINDER_COLUMNS = ['remind_at', 'reminder_timezone', 'reminder_sent_at'];
+const TASK_REMINDER_SELECT = 'id, user_id, assignee_user_id, project_id, title, status, due_date, recurrence, remind_at, reminder_timezone, reminder_sent_at, updated_at';
 
 const isMissingColumnError = (error, columnNames = []) => {
   const code = String(error?.code || '');
@@ -126,7 +129,7 @@ export const createTaskRemindersDispatcher = ({
   const { data: candidates, error: loadError } = await fetchAllPagedRows(
     () => supabase
       .from('manual_todos')
-      .select('id, user_id, assignee_user_id, project_id, title, status, remind_at, reminder_timezone, reminder_sent_at')
+      .select(TASK_REMINDER_SELECT)
       .eq('status', 'Open')
       .not('remind_at', 'is', null)
       .is('reminder_sent_at', null)
@@ -145,25 +148,76 @@ export const createTaskRemindersDispatcher = ({
         sent: 0,
         failed: 0,
         deactivated: 0,
+        rescheduled: 0,
+        advancedStale: 0,
       };
     }
     throw new Error(`Failed to load task reminders: ${loadError.message || 'unknown error'}`);
   }
 
+  const { data: sentRecurringCandidates, error: sentRecurringLoadError } = await fetchAllPagedRows(
+    () => supabase
+      .from('manual_todos')
+      .select(TASK_REMINDER_SELECT)
+      .eq('status', 'Open')
+      .not('recurrence', 'is', null)
+      .not('remind_at', 'is', null)
+      .not('reminder_sent_at', 'is', null)
+      .lte('remind_at', currentNowIso),
+    { pageSize },
+  );
+
+  if (sentRecurringLoadError) {
+    if (isMissingColumnError(sentRecurringLoadError, REMINDER_COLUMNS)) {
+      return {
+        ok: true,
+        skipped: 'reminder_schema_unavailable',
+        checked: 0,
+        dueCount: 0,
+        claimed: 0,
+        sent: 0,
+        failed: 0,
+        deactivated: 0,
+        rescheduled: 0,
+        advancedStale: 0,
+      };
+    }
+    throw new Error(`Failed to load sent recurring task reminders: ${sentRecurringLoadError.message || 'unknown error'}`);
+  }
+
   const candidateList = candidates || [];
   const dueEntries = [];
+  const staleRecurringEntries = [];
+  const sentRecurringEntries = [];
   let skippedStale = 0;
 
   for (const todo of candidateList) {
     const evaluation = isTaskReminderDue(todo, { now: currentNow, windowMinutes });
+    const targetUserId = todo.assignee_user_id || todo.user_id;
     if (evaluation.due) {
-      dueEntries.push({ todo, targetUserId: todo.assignee_user_id || todo.user_id });
+      dueEntries.push({ todo, targetUserId });
     } else if (evaluation.reason === 'stale') {
-      skippedStale += 1;
+      if (normalizeTaskRecurrence(todo.recurrence)) {
+        staleRecurringEntries.push({ todo, targetUserId, mode: 'stale_unsent' });
+      } else {
+        skippedStale += 1;
+      }
     }
   }
 
-  if (dueEntries.length === 0) {
+  for (const todo of (sentRecurringCandidates || [])) {
+    if (!normalizeTaskRecurrence(todo.recurrence)) continue;
+    sentRecurringEntries.push({
+      todo,
+      targetUserId: todo.assignee_user_id || todo.user_id,
+      mode: 'already_sent',
+    });
+  }
+
+  const fastForwardEntries = [...staleRecurringEntries, ...sentRecurringEntries];
+  const allAccessEntries = [...dueEntries, ...fastForwardEntries];
+
+  if (allAccessEntries.length === 0) {
     return {
       ok: true,
       checked: candidateList.length,
@@ -172,6 +226,8 @@ export const createTaskRemindersDispatcher = ({
       sent: 0,
       failed: 0,
       deactivated: 0,
+      rescheduled: 0,
+      advancedStale: 0,
       skippedStale,
       skippedNoSubscription: 0,
       skippedUnauthorized: 0,
@@ -179,7 +235,7 @@ export const createTaskRemindersDispatcher = ({
     };
   }
 
-  const projectIds = [...new Set(dueEntries.map(({ todo }) => todo.project_id).filter(Boolean))];
+  const projectIds = [...new Set(allAccessEntries.map(({ todo }) => todo.project_id).filter(Boolean))];
   const projectById = new Map();
   const projectMembersByProject = new Map();
   const orgMembersByOrg = new Map();
@@ -277,6 +333,7 @@ export const createTaskRemindersDispatcher = ({
   };
 
   const eligibleEntries = [];
+  const eligibleFastForwardEntries = [];
   let skippedUnauthorized = 0;
 
   for (const entry of dueEntries) {
@@ -285,6 +342,14 @@ export const createTaskRemindersDispatcher = ({
       continue;
     }
     eligibleEntries.push(entry);
+  }
+
+  for (const entry of fastForwardEntries) {
+    if (!canUserAccessTodo(entry.todo, entry.targetUserId)) {
+      skippedUnauthorized += 1;
+      continue;
+    }
+    eligibleFastForwardEntries.push(entry);
   }
 
   const targetUserIds = [...new Set(eligibleEntries.map(({ targetUserId }) => targetUserId).filter(Boolean))];
@@ -317,8 +382,63 @@ export const createTaskRemindersDispatcher = ({
   let sent = 0;
   let failed = 0;
   let deactivated = 0;
+  let rescheduled = 0;
+  let advancedStale = 0;
   let skippedNoSubscription = 0;
   let skippedRace = 0;
+
+  const advanceRecurringTodo = async (todo, {
+    expectedSentAt = null,
+    matchNullSentAt = false,
+    expectedUpdatedAt,
+    isStale = false,
+  } = {}) => {
+    if (!matchNullSentAt && !expectedSentAt) return false;
+    const nextRemindAt = advanceRecurringReminderIso(todo.remind_at, todo.recurrence, {
+      now: currentNow,
+      timeZone: todo.reminder_timezone,
+    });
+    if (!nextRemindAt || nextRemindAt === todo.remind_at) return false;
+
+    let query = supabase
+      .from('manual_todos')
+      .update({ remind_at: nextRemindAt, reminder_sent_at: null })
+      .eq('id', todo.id)
+      .eq('status', 'Open')
+      .eq('remind_at', todo.remind_at);
+
+    const guardUpdatedAt = expectedUpdatedAt !== undefined ? expectedUpdatedAt : todo.updated_at;
+    if (guardUpdatedAt !== undefined) {
+      query = guardUpdatedAt === null
+        ? query.is('updated_at', null)
+        : query.eq('updated_at', guardUpdatedAt);
+    }
+
+    if (matchNullSentAt) {
+      query = query.is('reminder_sent_at', null);
+    } else {
+      query = query.eq('reminder_sent_at', expectedSentAt);
+    }
+
+    const { data: updatedRows, error: rescheduleError } = await query.select('id');
+    if (rescheduleError) {
+      logServerError({
+        event: 'task_reminders.reschedule_failed',
+        route: '/api/habit-reminders-dispatch',
+        error: rescheduleError,
+        meta: { todoId: todo.id, isStale },
+      });
+      return false;
+    }
+    if (!updatedRows?.length) {
+      skippedRace += 1;
+      return false;
+    }
+
+    rescheduled += 1;
+    if (isStale) advancedStale += 1;
+    return true;
+  };
 
   for (const { todo, targetUserId } of eligibleEntries) {
     const userSubscriptions = subscriptionsByUser.get(targetUserId) || [];
@@ -335,12 +455,20 @@ export const createTaskRemindersDispatcher = ({
       .eq('status', 'Open')
       .eq('remind_at', todo.remind_at)
       .is('reminder_sent_at', null)
-      .select('id');
+      .select('id, updated_at, recurrence, reminder_timezone');
 
     if (claimError || !claimedRows?.length) {
       skippedRace += 1;
       continue;
     }
+
+    const claimedRow = claimedRows[0] || {};
+    const rescheduleCandidate = {
+      ...todo,
+      ...(claimedRow.recurrence !== undefined ? { recurrence: claimedRow.recurrence } : {}),
+      ...(claimedRow.reminder_timezone !== undefined ? { reminder_timezone: claimedRow.reminder_timezone } : {}),
+      ...(claimedRow.updated_at !== undefined ? { updated_at: claimedRow.updated_at } : {}),
+    };
 
     claimed += 1;
 
@@ -405,7 +533,22 @@ export const createTaskRemindersDispatcher = ({
         .eq('id', todo.id)
         .eq('remind_at', todo.remind_at)
         .eq('reminder_sent_at', claimedAtIso);
+    } else if (normalizeTaskRecurrence(rescheduleCandidate.recurrence)) {
+      await advanceRecurringTodo(rescheduleCandidate, {
+        expectedSentAt: claimedAtIso,
+        expectedUpdatedAt: rescheduleCandidate.updated_at,
+        isStale: false,
+      });
     }
+  }
+
+  for (const { todo, mode } of eligibleFastForwardEntries) {
+    await advanceRecurringTodo(todo, {
+      expectedSentAt: mode === 'already_sent' ? todo.reminder_sent_at : null,
+      matchNullSentAt: mode === 'stale_unsent',
+      expectedUpdatedAt: todo.updated_at,
+      isStale: true,
+    });
   }
 
   return {
@@ -416,6 +559,8 @@ export const createTaskRemindersDispatcher = ({
     sent,
     failed,
     deactivated,
+    rescheduled,
+    advancedStale,
     skippedStale,
     skippedNoSubscription,
     skippedUnauthorized,

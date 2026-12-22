@@ -132,6 +132,147 @@ export const buildReminderIsoFromLocalInputs = (dateStr, timeStr, timeZone) => {
   return Number.isNaN(localDate.getTime()) ? '' : localDate.toISOString();
 };
 
+const RECURRENCE_TYPE_MAP = Object.freeze({
+  weekday: 'weekdays',
+  weekdays: 'weekdays',
+  weekly: 'weekly',
+  monthly: 'monthly',
+  yearly: 'yearly',
+  annual: 'yearly',
+});
+
+const RECURRENCE_LABEL_MAP = Object.freeze({
+  weekdays: 'Weekdays',
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+  yearly: 'Yearly',
+});
+
+const parseDateKeyParts = (dateStr) => {
+  const match = ISO_DATE_PATTERN.exec(String(dateStr || '').trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidCalendarDateParts(year, month, day)) return null;
+  return { year, month, day };
+};
+
+const dateKeyFromUtcDate = (date) => formatDateParts({
+  year: date.getUTCFullYear(),
+  month: date.getUTCMonth() + 1,
+  day: date.getUTCDate(),
+});
+
+const addDaysUtc = (dateStr, offsetDays) => {
+  const parts = parseDateKeyParts(dateStr);
+  if (!parts) return null;
+  const next = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + offsetDays));
+  return dateKeyFromUtcDate(next);
+};
+
+const getUtcDayOfWeek = (dateStr) => {
+  const parts = parseDateKeyParts(dateStr);
+  if (!parts) return null;
+  return new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
+};
+
+const addWeekdaysUtc = (dateStr, weekdayCount) => {
+  const parts = parseDateKeyParts(dateStr);
+  if (!parts) return null;
+  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  let remaining = weekdayCount;
+  while (remaining > 0) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    const day = date.getUTCDay();
+    if (day !== 0 && day !== 6) {
+      remaining -= 1;
+    }
+  }
+  return dateKeyFromUtcDate(date);
+};
+
+const addMonthsClampedUtc = (dateStr, monthCount) => {
+  const parts = parseDateKeyParts(dateStr);
+  if (!parts) return null;
+  const absoluteMonth = (parts.year * 12) + (parts.month - 1) + monthCount;
+  const targetYear = Math.floor(absoluteMonth / 12);
+  const targetMonth = ((absoluteMonth % 12) + 12) % 12;
+  const lastDayOfTarget = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return formatDateParts({
+    year: targetYear,
+    month: targetMonth + 1,
+    day: Math.min(parts.day, lastDayOfTarget),
+  });
+};
+
+const addYearsClampedUtc = (dateStr, yearCount) => {
+  const parts = parseDateKeyParts(dateStr);
+  if (!parts) return null;
+  const targetYear = parts.year + yearCount;
+  const lastDayOfTarget = new Date(Date.UTC(targetYear, parts.month, 0)).getUTCDate();
+  return formatDateParts({
+    year: targetYear,
+    month: parts.month,
+    day: Math.min(parts.day, lastDayOfTarget),
+  });
+};
+
+export const normalizeTaskRecurrence = (recurrence) => {
+  if (!recurrence) return null;
+  let rawType = '';
+  let rawInterval = 1;
+  if (typeof recurrence === 'string') {
+    rawType = recurrence;
+  } else if (typeof recurrence === 'object' && !Array.isArray(recurrence)) {
+    rawType = recurrence.type;
+    rawInterval = recurrence.interval;
+  } else {
+    return null;
+  }
+
+  const mappedType = RECURRENCE_TYPE_MAP[String(rawType || '').trim().toLowerCase()];
+  if (!mappedType) return null;
+
+  const parsedNumber = Number(rawInterval);
+  const interval = Number.isFinite(parsedNumber) && parsedNumber > 0
+    ? Math.max(1, Math.min(Math.floor(parsedNumber), 1000))
+    : 1;
+
+  return { type: mappedType, interval };
+};
+
+export const getRecurrenceShortLabel = (recurrence) => {
+  const normalized = normalizeTaskRecurrence(recurrence);
+  return normalized ? (RECURRENCE_LABEL_MAP[normalized.type] || '') : '';
+};
+
+const stepRecurringDateKey = (dateStr, recurrence) => {
+  const normalized = normalizeTaskRecurrence(recurrence);
+  if (!normalized) return null;
+  switch (normalized.type) {
+    case 'weekdays':
+      return addWeekdaysUtc(dateStr, normalized.interval);
+    case 'weekly':
+      return addDaysUtc(dateStr, normalized.interval * 7);
+    case 'monthly':
+      return addMonthsClampedUtc(dateStr, normalized.interval);
+    case 'yearly':
+      return addYearsClampedUtc(dateStr, normalized.interval);
+    default:
+      return null;
+  }
+};
+
+export const isTomorrowWeekend = (now = new Date(), timeZone) => {
+  const base = parseValidDate(now) || new Date();
+  const tz = timeZone ? resolveReminderTimeZone(timeZone) : getBrowserTimeZone();
+  const todayKey = formatDateParts(getZonedParts(base, tz));
+  const tomorrowKey = addDaysUtc(todayKey, 1);
+  const dow = getUtcDayOfWeek(tomorrowKey);
+  return dow === 0 || dow === 6;
+};
+
 export const buildQuickReminderIso = (preset, now = new Date(), timeZone) => {
   const base = parseValidDate(now) || new Date();
   const tz = timeZone ? resolveReminderTimeZone(timeZone) : getBrowserTimeZone();
@@ -150,14 +291,21 @@ export const buildQuickReminderIso = (preset, now = new Date(), timeZone) => {
     ).toISOString();
   }
 
-  if (preset === 'tomorrow-9') {
+  if (preset === 'tomorrow-9' || preset === 'next-weekday-9') {
     const parts = getZonedParts(base, tz);
-    const tomorrowUtc = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
+    const todayKey = formatDateParts(parts);
+    let targetKey = addDaysUtc(todayKey, 1);
+    if (preset === 'next-weekday-9') {
+      const dow = getUtcDayOfWeek(targetKey);
+      if (dow === 6) targetKey = addDaysUtc(targetKey, 2);
+      else if (dow === 0) targetKey = addDaysUtc(targetKey, 1);
+    }
+    const targetParts = parseDateKeyParts(targetKey);
     return zonedWallTimeToUtcDate(
       {
-        year: tomorrowUtc.getUTCFullYear(),
-        month: tomorrowUtc.getUTCMonth() + 1,
-        day: tomorrowUtc.getUTCDate(),
+        year: targetParts.year,
+        month: targetParts.month,
+        day: targetParts.day,
         hour: 9,
         minute: 0,
       },
@@ -166,6 +314,89 @@ export const buildQuickReminderIso = (preset, now = new Date(), timeZone) => {
   }
 
   return '';
+};
+
+export const advanceRecurringReminderIso = (remindAtIso, recurrence, {
+  now = new Date(),
+  timeZone,
+  anchorDate = '',
+} = {}) => {
+  const remindDate = parseValidDate(remindAtIso);
+  const normalized = normalizeTaskRecurrence(recurrence);
+  if (!remindDate || !normalized) return null;
+
+  const tz = resolveReminderTimeZone(timeZone);
+  const nowDate = parseValidDate(now) || new Date();
+  const wallTime = getZonedParts(remindDate, tz);
+  const todayKey = formatDateParts(getZonedParts(nowDate, tz));
+
+  const buildCandidateIso = (dateKey) => {
+    const parts = parseDateKeyParts(dateKey);
+    if (!parts) return null;
+    return zonedWallTimeToUtcDate(
+      { year: parts.year, month: parts.month, day: parts.day, hour: wallTime.hour, minute: wallTime.minute },
+      tz,
+    );
+  };
+
+  let dateKey = '';
+  const validAnchor = parseDateKeyParts(anchorDate) ? String(anchorDate).trim() : '';
+  if (validAnchor) {
+    dateKey = validAnchor;
+    if (normalized.type === 'weekdays') {
+      const dow = getUtcDayOfWeek(dateKey);
+      if (dow === 6) dateKey = addDaysUtc(dateKey, 2);
+      else if (dow === 0) dateKey = addDaysUtc(dateKey, 1);
+    }
+    const initialCandidate = buildCandidateIso(dateKey);
+    if (initialCandidate && initialCandidate.getTime() > nowDate.getTime()) {
+      return initialCandidate.toISOString();
+    }
+    if (normalized.type === 'weekdays' && normalized.interval === 1) {
+      const twoDaysAgoKey = addDaysUtc(todayKey, -2);
+      if (twoDaysAgoKey && dateKey < twoDaysAgoKey) {
+        dateKey = addDaysUtc(todayKey, -1) || dateKey;
+      }
+    }
+  } else {
+    dateKey = formatDateParts(wallTime);
+    if (normalized.type === 'weekdays' && normalized.interval === 1) {
+      const twoDaysAgoKey = addDaysUtc(todayKey, -2);
+      if (twoDaysAgoKey && dateKey < twoDaysAgoKey) {
+        dateKey = addDaysUtc(todayKey, -1) || dateKey;
+      }
+    }
+  }
+
+  for (let step = 0; step < 4000; step += 1) {
+    const nextKey = stepRecurringDateKey(dateKey, normalized);
+    if (!nextKey || nextKey === dateKey) return null;
+    dateKey = nextKey;
+    const candidate = buildCandidateIso(dateKey);
+    if (!candidate) return null;
+    if (candidate.getTime() > nowDate.getTime()) {
+      return candidate.toISOString();
+    }
+  }
+
+  return null;
+};
+
+export const shiftReminderToDueDateIso = (remindAtIso, oldDueDate, newDueDate, timeZone) => {
+  const remindDate = parseValidDate(remindAtIso);
+  if (!remindDate) return null;
+  if (!parseDateKeyParts(oldDueDate) || !parseDateKeyParts(newDueDate)) return null;
+  const oldKey = String(oldDueDate).trim();
+  const newKey = String(newDueDate).trim();
+  if (oldKey === newKey) return null;
+
+  const tz = resolveReminderTimeZone(timeZone);
+  const currentLocalDate = parseReminderDateTimeInputs(remindDate.toISOString(), tz).date;
+  if (currentLocalDate !== oldKey) return null;
+
+  const shiftedIso = computeNextRecurringReminderIso(remindDate.toISOString(), newKey, tz);
+  if (!shiftedIso) return null;
+  return { remindAt: shiftedIso, reminderTimezone: tz };
 };
 
 export const hasActiveTaskReminder = (todo = {}) => (
@@ -216,6 +447,25 @@ export const formatTaskReminderBadge = (todo = {}, { now = new Date(), timeZone 
     }).format(remindDate);
   }
 
+  const recurrenceLabel = getRecurrenceShortLabel(todo?.recurrence);
+  const isRecurring = Boolean(recurrenceLabel);
+  const stateSuffix = state === 'sent' ? ' · Sent' : state === 'due' ? ' · Due' : '';
+
+  if (isRecurring) {
+    const isSent = state === 'sent';
+    return {
+      text: isSent ? `Last: ${dayText} ${timeText}` : `Next: ${dayText} ${timeText}`,
+      compactText: `${dayText} ${timeText}`,
+      timeText,
+      isRecurring: true,
+      recurrenceLabel,
+      state,
+      title: isSent
+        ? `Repeating reminder (${recurrenceLabel}): last alert sent ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`
+        : `Repeating reminder (${recurrenceLabel}): next alert ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`,
+    };
+  }
+
   const labelPrefix = state === 'sent'
     ? 'Reminder sent'
     : state === 'due'
@@ -224,8 +474,12 @@ export const formatTaskReminderBadge = (todo = {}, { now = new Date(), timeZone 
 
   return {
     text: `${dayText} ${timeText}`,
+    compactText: `${dayText} ${timeText}`,
+    timeText,
+    isRecurring: false,
+    recurrenceLabel: '',
     state,
-    title: `${labelPrefix}: ${dayText} at ${timeText} (${resolvedTz})${state === 'sent' ? ' · Sent' : state === 'due' ? ' · Due' : ''}`,
+    title: `${labelPrefix}: ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`,
   };
 };
 

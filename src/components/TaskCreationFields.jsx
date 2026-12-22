@@ -5,13 +5,16 @@ import {
   buildQuickReminderIso,
   buildReminderIsoFromLocalInputs,
   getBrowserTimeZone,
+  isTomorrowWeekend,
   parseReminderDateTimeInputs,
 } from '../utils/taskReminders';
 
 export default function TaskCreationFields({ draft, onChange, today, projects = [], showProject = true, matrix = false }) {
   const tomorrow = getTodoCreationDueDate('today', today, 'tomorrow');
   const friday = getTodoCreationDueDate('this_week', today);
-  const reminderTz = draft.reminderTimezone || getBrowserTimeZone();
+  const browserTz = getBrowserTimeZone();
+  const useNextWeekdayPreset = draft.repeat === 'weekdays' && isTomorrowWeekend(new Date(), browserTz);
+  const reminderTz = draft.reminderTimezone || browserTz;
   const parsedReminder = parseReminderDateTimeInputs(draft.remindAt, reminderTz);
   const reminderDateValue = draft.reminderDateDraft ?? parsedReminder.date;
   const reminderTimeValue = draft.reminderTimeDraft ?? parsedReminder.time;
@@ -73,7 +76,7 @@ export default function TaskCreationFields({ draft, onChange, today, projects = 
       </div>
       <div className="task-reminder-presets">
         <button type="button" onClick={() => applyPreset('in-1h')}>+1h</button>
-        <button type="button" onClick={() => applyPreset('tomorrow-9')}>Tomorrow 09:00</button>
+        <button type="button" onClick={() => applyPreset(useNextWeekdayPreset ? 'next-weekday-9' : 'tomorrow-9')}>{useNextWeekdayPreset ? 'Next weekday 09:00' : 'Tomorrow 09:00'}</button>
         {(reminderDateValue || reminderTimeValue || draft.remindAt) ? <button type="button" onClick={clearReminder}>Clear</button> : null}
       </div>
     </div>
