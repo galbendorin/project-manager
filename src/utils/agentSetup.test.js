@@ -103,6 +103,10 @@ test('all .agents/agents/*.md files declare valid Antigravity tool names', () =>
     assert.match(frontmatter, /^description:\s*\S+/m, `${entry} missing description`);
     assert.match(frontmatter, /^subagent:\s*true/m, `${entry} must set subagent: true`);
 
+    if (entry === 'reviewer.md') {
+      assert.match(frontmatter, /^model:\s*pro$/m, 'reviewer.md must declare model: pro');
+    }
+
     const tools = parseToolsFromFrontmatter(frontmatter, filePath);
     assert.ok(tools.length > 0, `${entry} must declare at least one tool`);
     for (const tool of tools) {
@@ -116,6 +120,39 @@ test('all .agents/agents/*.md files declare valid Antigravity tool names', () =>
       );
     }
   }
+});
+
+test('.coderabbit.yaml configures assertive PR reviews and path instructions', () => {
+  const configPath = path.join(repoRoot, '.coderabbit.yaml');
+  assert.ok(fs.existsSync(configPath), '.coderabbit.yaml must exist at repository root');
+  const lines = fs.readFileSync(configPath, 'utf8').replace(/\r\n/g, '\n').split('\n');
+  const reviewsStart = lines.findIndex((line) => /^reviews:\s*$/.test(line));
+  assert.ok(reviewsStart >= 0, '.coderabbit.yaml must declare top-level reviews: section');
+
+  const reviewsBlock = [];
+  for (let i = reviewsStart + 1; i < lines.length; i += 1) {
+    if (/^\S/.test(lines[i])) break;
+    reviewsBlock.push(lines[i]);
+  }
+
+  assert.ok(
+    reviewsBlock.some((line) => /^ {2}profile:\s*assertive\s*$/.test(line)),
+    'reviews.profile must be a direct child set to assertive'
+  );
+  const pathInstructionsIdx = reviewsBlock.findIndex((line) => /^ {2}path_instructions:\s*$/.test(line));
+  assert.ok(pathInstructionsIdx >= 0, 'reviews.path_instructions must be a direct child of reviews');
+
+  const instructionPaths = [];
+  for (let i = pathInstructionsIdx + 1; i < reviewsBlock.length; i += 1) {
+    const line = reviewsBlock[i];
+    if (/^ {2}\S/.test(line)) break;
+    const pathMatch = /^ {4}-\s*path:\s*["']?([^"']+)["']?\s*$/.exec(line);
+    if (pathMatch) instructionPaths.push(pathMatch[1]);
+  }
+  assert.ok(
+    ['src/**', 'api/**', 'supabase/migrations/**', 'scripts/**'].every((p) => instructionPaths.includes(p)),
+    `Expected core PM Workspace path_instructions, found: ${instructionPaths.join(', ')}`
+  );
 });
 
 test('.agents/skills and .codex/skills define identical skills byte-for-byte', () => {

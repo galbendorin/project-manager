@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: assertive
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/**"
+      instructions: >-
+        Focus on real bugs, regressions, and production risks. Specifically check for:
+        multi-step write atomicity and partial-failure rollback (no duplicate rows on retry),
+        mounted React state going stale after parent props/modal/triage updates,
+        unpaginated Supabase queries that can truncate at the 1,000-row cap,
+        timezone/DST edge cases (default Europe/London), mobile 390px horizontal overflow,
+        and silent destructive fallbacks (Shopping v3, atomic recipe update, task plan promotion).
+        Skip style-only nitpicks unless they hide a real bug.
+    - path: "api/**"
+      instructions: >-
+        Focus on authentication, tenant/project/household isolation (strict B2B isolation for non-household users),
+        rate limiting, optimistic update guards and race conditions, pagination, partial-failure rollback,
+        and ensuring any new user-owned tables are wired into api/_accountExport.js.
+        Never expose secrets or service-role credentials.
+    - path: "supabase/migrations/**"
+      instructions: >-
+        Enforce explicit REVOKE ALL ON FUNCTION ... FROM PUBLIC, anon, authenticated; before granting execute
+        to authenticated or service_role. Check RLS tenant isolation, Q08 household authorization rules,
+        idempotent migration safety, and absence of silent destructive fallbacks.
+    - path: "scripts/**"
+      instructions: >-
+        Verify backup/export/restore parity in scripts/household-backup.mjs and scripts/verify-household-restore.mjs
+        whenever new user tables are introduced, and verify isolated test assertions cover real failure paths.
+chat:
+  art: false
