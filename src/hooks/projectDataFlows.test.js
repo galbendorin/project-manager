@@ -573,6 +573,7 @@ test('overdue recurring completion never places follow-up reminder in the past',
     nextRecurringDueDate: '2026-12-11',
     supportsExtendedFields: true,
     supportsReminderFields: true,
+    referenceNow: new Date(ts),
   });
   assert.equal(insertPayload.remind_at, '2026-12-23T09:00:00.000Z');
   assert.equal(insertPayload.reminder_sent_at, null);
