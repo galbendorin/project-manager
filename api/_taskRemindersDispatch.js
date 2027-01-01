@@ -15,6 +15,7 @@ import {
 const PERMANENT_PUSH_FAILURE_CODES = new Set([404, 410]);
 const DEFAULT_PAGE_SIZE = 500;
 const DEFAULT_ID_CHUNK_SIZE = 200;
+const DEFAULT_SENT_RECOVERY_GRACE_MINUTES = 5;
 const REMINDER_COLUMNS = ['remind_at', 'reminder_timezone', 'reminder_sent_at'];
 const TASK_REMINDER_SELECT = 'id, user_id, assignee_user_id, project_id, title, status, due_date, recurrence, remind_at, reminder_timezone, reminder_sent_at, updated_at';
 
@@ -91,6 +92,7 @@ export const createTaskRemindersDispatcher = ({
   supabase = getAdminSupabase(),
   now = () => new Date(),
   windowMinutes = DEFAULT_TASK_REMINDER_WINDOW_MINUTES,
+  sentRecoveryGraceMinutes = DEFAULT_SENT_RECOVERY_GRACE_MINUTES,
   pageSize = DEFAULT_PAGE_SIZE,
   idChunkSize = DEFAULT_ID_CHUNK_SIZE,
   isPushConfigured = isWebPushConfigured,
@@ -125,6 +127,8 @@ export const createTaskRemindersDispatcher = ({
 
   const currentNow = typeof now === 'function' ? now() : new Date(now);
   const currentNowIso = currentNow.toISOString();
+  const graceMs = Math.max(1, Number(sentRecoveryGraceMinutes) || DEFAULT_SENT_RECOVERY_GRACE_MINUTES) * 60 * 1000;
+  const sentRecoveryCutoffIso = new Date(currentNow.getTime() - graceMs).toISOString();
 
   const { data: candidates, error: loadError } = await fetchAllPagedRows(
     () => supabase
@@ -163,6 +167,7 @@ export const createTaskRemindersDispatcher = ({
       .not('recurrence', 'is', null)
       .not('remind_at', 'is', null)
       .not('reminder_sent_at', 'is', null)
+      .lte('reminder_sent_at', sentRecoveryCutoffIso)
       .lte('remind_at', currentNowIso),
     { pageSize },
   );

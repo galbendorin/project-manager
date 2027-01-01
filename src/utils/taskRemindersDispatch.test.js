@@ -509,3 +509,57 @@ test('taskRemindersDispatch skips recurring reschedule if task updated_at change
   assert.equal(todos[0].remind_at, '2026-12-25T09:00:00.000Z');
   assert.ok(todos[0].reminder_sent_at);
 });
+
+test('taskRemindersDispatch excludes recent in-flight claims from already-sent recovery so failed sends roll back and retry', async () => {
+  const now = new Date('2026-12-25T09:05:00.000Z');
+  const todos = [
+    {
+      id: 'rec-in-flight',
+      user_id: 'user-a',
+      assignee_user_id: 'user-a',
+      project_id: null,
+      title: 'ANAF overlapping claim',
+      status: 'Open',
+      due_date: '2026-12-25',
+      recurrence: { type: 'weekdays', interval: 1 },
+      remind_at: '2026-12-25T09:00:00.000Z',
+      reminder_timezone: 'Europe/London',
+      reminder_sent_at: null,
+      updated_at: '2026-12-25T08:00:00.000Z',
+    },
+  ];
+  const subscriptions = [
+    { id: 's1', user_id: 'user-a', endpoint: 'https://push.test/a', subscription: { endpoint: 'https://push.test/a' }, is_active: true },
+  ];
+  const supabase = createStubSupabase({ todos, subscriptions });
+  let overlapResult = null;
+  let dispatchRef = null;
+
+  dispatchRef = createTaskRemindersDispatcher({
+    supabase,
+    now: () => now,
+    windowMinutes: 120,
+    sentRecoveryGraceMinutes: 5,
+    isPushConfigured: () => true,
+    sendPush: async () => {
+      if (!overlapResult) {
+        // Trigger a second overlapping dispatch while the first sendPush is still pending.
+        overlapResult = await dispatchRef();
+        const err = new Error('Transient failure');
+        err.statusCode = 500;
+        throw err;
+      }
+      return {};
+    },
+    deactivatePush: async () => {},
+  });
+
+  const firstResult = await dispatchRef();
+  assert.equal(overlapResult.rescheduled, 0);
+  assert.equal(overlapResult.advancedStale, 0);
+  assert.equal(firstResult.failed, 1);
+  assert.equal(firstResult.rescheduled, 0);
+  // First invocation rolled back cleanly and did NOT advance remind_at past today's window.
+  assert.equal(todos[0].remind_at, '2026-12-25T09:00:00.000Z');
+  assert.equal(todos[0].reminder_sent_at, null);
+});
