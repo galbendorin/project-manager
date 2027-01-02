@@ -250,6 +250,18 @@ test('hasActiveTaskReminder, getTaskReminderState, and formatTaskReminderBadge r
   assert.equal(recurringSentBadge.text, 'Last: Today 11:00');
   assert.match(recurringSentBadge.title, /last alert sent Today at 11:00/);
 
+  const recurringDoneBadge = formatTaskReminderBadge(
+    {
+      status: 'Done',
+      remindAt: '2026-12-21T09:00:00Z',
+      reminderTimezone: 'Europe/London',
+      recurrence: { type: 'weekdays', interval: 1 },
+    },
+    { now },
+  );
+  assert.equal(recurringDoneBadge.text, 'Tomorrow 09:00');
+  assert.match(recurringDoneBadge.title, /Task completed/);
+
   const sentBadge = formatTaskReminderBadge(
     { remindAt: '2026-12-20T11:00:00Z', reminderSentAt: '2026-12-20T11:01:00Z', reminderTimezone: 'Europe/London' },
     { now },

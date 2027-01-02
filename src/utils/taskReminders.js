@@ -453,16 +453,25 @@ export const formatTaskReminderBadge = (todo = {}, { now = new Date(), timeZone 
 
   if (isRecurring) {
     const isSent = state === 'sent';
+    const isCompleted = String(todo?.status || '').trim().toLowerCase() === 'done';
+    const text = isSent
+      ? `Last: ${dayText} ${timeText}`
+      : isCompleted
+        ? `${dayText} ${timeText}`
+        : `Next: ${dayText} ${timeText}`;
+    const title = isSent
+      ? `Repeating reminder (${recurrenceLabel}): last alert sent ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`
+      : isCompleted
+        ? `Repeating reminder (${recurrenceLabel}): ${dayText} at ${timeText} (${resolvedTz}) · Task completed`
+        : `Repeating reminder (${recurrenceLabel}): next alert ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`;
     return {
-      text: isSent ? `Last: ${dayText} ${timeText}` : `Next: ${dayText} ${timeText}`,
+      text,
       compactText: `${dayText} ${timeText}`,
       timeText,
       isRecurring: true,
       recurrenceLabel,
       state,
-      title: isSent
-        ? `Repeating reminder (${recurrenceLabel}): last alert sent ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`
-        : `Repeating reminder (${recurrenceLabel}): next alert ${dayText} at ${timeText} (${resolvedTz})${stateSuffix}`,
+      title,
     };
   }
 
