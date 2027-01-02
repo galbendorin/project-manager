@@ -1,7 +1,10 @@
 import { buildRecurringFollowUpInsert } from './todos.js';
 import {
   LEGACY_MANUAL_TODO_SELECT,
+  LEGACY_MANUAL_TODO_WITH_REMINDERS_SELECT,
   MANUAL_TODO_SELECT,
+  MANUAL_TODO_WITH_REMINDERS_SELECT,
+  TASK_REMINDER_MANUAL_TODO_FIELDS,
   isMissingRelationError,
   isMissingSchemaFieldError,
   mapManualTodoRow,
@@ -250,9 +253,11 @@ export async function ensureRecurringManualTodoFollowUp({
   normalizedRecurrence,
   nextRecurringDueDate,
   supportsExtendedFields = true,
+  supportsReminderFields = true,
   requireParentDone = false,
   expectedCompletedAt = null,
   onSchemaFallback,
+  onReminderSchemaFallback,
   isCurrent = () => true,
 }) {
   const active = () => (typeof isCurrent === 'function' ? Boolean(isCurrent()) : true);
@@ -264,7 +269,13 @@ export async function ensureRecurringManualTodoFollowUp({
   }
 
   let extended = Boolean(supportsExtendedFields);
-  const selectFor = (useExtended) => `${useExtended ? MANUAL_TODO_SELECT : LEGACY_MANUAL_TODO_SELECT}, user_id`;
+  let reminders = Boolean(supportsReminderFields);
+  const selectFor = (useExtended, useReminders) => {
+    const base = useExtended
+      ? (useReminders ? MANUAL_TODO_WITH_REMINDERS_SELECT : MANUAL_TODO_SELECT)
+      : (useReminders ? LEGACY_MANUAL_TODO_WITH_REMINDERS_SELECT : LEGACY_MANUAL_TODO_SELECT);
+    return `${base}, user_id`;
+  };
 
   const matchesVerifiedScope = (row) => (
     row?.id === followUpId
@@ -272,27 +283,43 @@ export async function ensureRecurringManualTodoFollowUp({
     && hasVerifiedRecurrenceLink(row, sourceTodo._id)
   );
 
-  const buildFollowUpPayload = (useExtended) => ({
+  const buildFollowUpPayload = (useExtended, useReminders) => ({
     ...buildRecurringFollowUpInsert({
       userId,
       localUpdated: sourceTodo,
       normalizedRecurrence,
       nextRecurringDueDate,
       supportsExtendedFields: useExtended,
+      supportsReminderFields: useReminders,
     }),
     id: followUpId,
     meta: { recurrenceSourceTodoId: sourceTodo._id },
   });
+
+  const applySchemaFallback = (error) => {
+    let changed = false;
+    if (extended && isMissingSchemaFieldError(error, EXTENDED_MANUAL_TODO_FIELDS)) {
+      extended = false;
+      onSchemaFallback?.();
+      changed = true;
+    }
+    if (reminders && isMissingSchemaFieldError(error, TASK_REMINDER_MANUAL_TODO_FIELDS)) {
+      reminders = false;
+      onReminderSchemaFallback?.();
+      changed = true;
+    }
+    return changed;
+  };
 
   const reconcile = async () => {
     if (!active()) {
       return { cancelled: true, row: null, error: null, missingTable: false };
     }
 
-    const queryFor = (useExtended) => {
+    const queryFor = (useExtended, useReminders) => {
       let query = client
         .from('manual_todos')
-        .select(selectFor(useExtended))
+        .select(selectFor(useExtended, useReminders))
         .eq('id', followUpId);
       query = sourceTodo.projectId
         ? query.eq('project_id', sourceTodo.projectId)
@@ -300,18 +327,17 @@ export async function ensureRecurringManualTodoFollowUp({
       return query.maybeSingle();
     };
 
-    let result = await queryFor(extended);
+    let result = await queryFor(extended, reminders);
     if (!active()) {
       return { cancelled: true, row: null, error: null, missingTable: false };
     }
 
-    if (result.error && extended && isMissingSchemaFieldError(result.error, EXTENDED_MANUAL_TODO_FIELDS)) {
-      extended = false;
-      onSchemaFallback?.();
+    for (let attempt = 0; attempt < 2 && result.error; attempt += 1) {
+      if (!applySchemaFallback(result.error)) break;
       if (!active()) {
         return { cancelled: true, row: null, error: null, missingTable: false };
       }
-      result = await queryFor(false);
+      result = await queryFor(extended, reminders);
       if (!active()) {
         return { cancelled: true, row: null, error: null, missingTable: false };
       }
@@ -411,8 +437,8 @@ export async function ensureRecurringManualTodoFollowUp({
       return { ok: false, cancelled: true, missingTable: false };
     }
 
-    let select = selectFor(extended);
-    let payload = buildFollowUpPayload(extended);
+    let select = selectFor(extended, reminders);
+    let payload = buildFollowUpPayload(extended, reminders);
 
     let result = await client
       .from('manual_todos')
@@ -424,14 +450,13 @@ export async function ensureRecurringManualTodoFollowUp({
       return { ok: false, cancelled: true, missingTable: false };
     }
 
-    if (result.error && extended && isMissingSchemaFieldError(result.error, EXTENDED_MANUAL_TODO_FIELDS)) {
-      extended = false;
-      onSchemaFallback?.();
+    for (let attempt = 0; attempt < 2 && result.error; attempt += 1) {
+      if (!applySchemaFallback(result.error)) break;
       if (!active()) {
         return { ok: false, cancelled: true, missingTable: false };
       }
-      select = selectFor(false);
-      payload = buildFollowUpPayload(false);
+      select = selectFor(extended, reminders);
+      payload = buildFollowUpPayload(extended, reminders);
       result = await client
         .from('manual_todos')
         .insert(payload)
@@ -495,8 +520,10 @@ export async function recoverRecurringManualTodoFollowUp({
   completedAt = null,
   supportsAtomicRpc = true,
   supportsExtendedFields = true,
+  supportsReminderFields = true,
   onMissingAtomicRpc,
   onSchemaFallback,
+  onReminderSchemaFallback,
   isCurrent = () => true,
 }) {
   const active = () => (typeof isCurrent === 'function' ? Boolean(isCurrent()) : true);
@@ -549,9 +576,11 @@ export async function recoverRecurringManualTodoFollowUp({
     normalizedRecurrence,
     nextRecurringDueDate,
     supportsExtendedFields,
+    supportsReminderFields,
     requireParentDone: true,
     expectedCompletedAt,
     onSchemaFallback,
+    onReminderSchemaFallback,
     isCurrent,
   });
 }

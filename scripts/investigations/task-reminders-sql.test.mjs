@@ -116,6 +116,12 @@ before(async () => {
     'utf8',
   );
   await db.exec(remindersSql);
+
+  const remindersV2Sql = await readFile(
+    new URL('../../supabase/migrations/20261222100000_recurring_task_reminders_v2.sql', import.meta.url),
+    'utf8',
+  );
+  await db.exec(remindersV2Sql);
 });
 
 after(async () => {
@@ -174,44 +180,118 @@ test('reminder trigger normalizes timezone, clears fields on null, and resets se
   });
 });
 
+const formatUtcDate = (date) => date.toISOString().slice(0, 10);
+
+const getFutureUkDstTransitionFixture = () => {
+  const year = new Date().getUTCFullYear() + 1;
+  const march31 = new Date(Date.UTC(year, 2, 31));
+  const lastSundayDay = 31 - march31.getUTCDay();
+  const fridayBefore = new Date(Date.UTC(year, 2, lastSundayDay - 2));
+  const mondayAfter = new Date(Date.UTC(year, 2, lastSundayDay + 1));
+  const nextFridayAfter = new Date(Date.UTC(year, 2, lastSundayDay + 5));
+  return {
+    friday: formatUtcDate(fridayBefore),
+    monday: formatUtcDate(mondayAfter),
+    nextFriday: formatUtcDate(nextFridayAfter),
+  };
+};
+
+const getFutureJanuaryGmtTuesdayFixture = () => {
+  const year = new Date().getUTCFullYear() + 1;
+  const jan1 = new Date(Date.UTC(year, 0, 1));
+  const offsetToTuesday = (2 - jan1.getUTCDay() + 7) % 7;
+  const tuesday = new Date(Date.UTC(year, 0, 1 + offsetToTuesday));
+  const wednesday = new Date(Date.UTC(year, 0, 2 + offsetToTuesday));
+  return {
+    tuesday: formatUtcDate(tuesday),
+    wednesday: formatUtcDate(wednesday),
+  };
+};
+
 test('recurring completion carries local wall-clock reminder across UK GMT->BST DST boundary', async () => {
+  const { friday, monday } = getFutureUkDstTransitionFixture();
   await asUser(userA, async () => {
-    // 2026-03-27 09:00 GMT == 09:00Z; next weekday is Monday 2026-03-30 09:00 BST == 08:00Z.
+    // Friday before last Sunday of March 09:00 GMT == 09:00Z; next weekday is Monday 09:00 BST == 08:00Z.
     const inserted = await db.query(
       `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone, reminder_sent_at)
-       values ($1, 'Morning standup', '2026-03-27', '{"type":"weekdays","interval":1}'::jsonb, '2026-03-27T09:00:00Z', 'Europe/London', '2026-03-27T09:01:00Z')
+       values ($1, 'Morning standup', $2::date, '{"type":"weekdays","interval":1}'::jsonb, ($2 || 'T09:00:00Z')::timestamptz, 'Europe/London', ($2 || 'T09:01:00Z')::timestamptz)
        returning id`,
-      [userA],
+      [userA, friday],
     );
     const res = await db.query(
-      `select public.complete_recurring_manual_todo_v1($1::uuid, '2026-03-27'::date, '2026-03-27T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
-      [inserted.rows[0].id],
+      `select public.complete_recurring_manual_todo_v1($1::uuid, $2::date, ($2 || 'T10:00:00Z')::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      [inserted.rows[0].id, friday],
     );
     const followUp = res.rows[0].payload.follow_up_todo;
-    assert.equal(followUp.due_date, '2026-03-30');
+    assert.equal(followUp.due_date, monday);
     assert.equal(followUp.reminder_timezone, 'Europe/London');
     assert.equal(followUp.reminder_sent_at, null);
-    assert.equal(new Date(followUp.remind_at).toISOString(), '2026-03-30T08:00:00.000Z');
+    assert.equal(new Date(followUp.remind_at).toISOString(), `${monday}T08:00:00.000Z`);
   });
 });
 
-test('recurring completion safely falls back to Europe/London for invalid timezone', async () => {
+test('recurring completion advances overdue reminder strictly past completion time', async () => {
+  const { tuesday, wednesday } = getFutureJanuaryGmtTuesdayFixture();
   await asUser(userA, async () => {
-    const inserted = await db.query(
+    // Completed Tuesday 10:00Z after 09:00 wall-clock -> jumps past 16+ years to Wednesday 09:00Z
+    const afterTime = await db.query(
       `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone)
-       values ($1, 'Invalid tz task', '2026-03-27', '{"type":"weekly","interval":1}'::jsonb, '2026-03-27T09:00:00Z', 'Not/A_Zone')
+       values ($1, 'ANAF overdue after', '2010-01-01', '{"type":"weekdays","interval":1}'::jsonb, '2010-01-01T09:00:00Z', 'Europe/London')
        returning id`,
       [userA],
     );
+    const resAfter = await db.query(
+      `select public.complete_recurring_manual_todo_v1($1::uuid, $2::date, ($2 || 'T10:00:00Z')::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      [afterTime.rows[0].id, tuesday],
+    );
+    const followUpAfter = resAfter.rows[0].payload.follow_up_todo;
+    assert.equal(followUpAfter.reminder_sent_at, null);
+    assert.equal(new Date(followUpAfter.remind_at).toISOString(), `${wednesday}T09:00:00.000Z`);
+
+    // Completed Tuesday 08:00Z before 09:00 wall-clock -> schedules same-day Tuesday 09:00Z
+    const beforeTime = await db.query(
+      `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone)
+       values ($1, 'ANAF overdue before', '2010-01-01', '{"type":"weekdays","interval":1}'::jsonb, '2010-01-01T09:00:00Z', 'Europe/London')
+       returning id`,
+      [userA],
+    );
+    const resBefore = await db.query(
+      `select public.complete_recurring_manual_todo_v1($1::uuid, $2::date, ($2 || 'T08:00:00Z')::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      [beforeTime.rows[0].id, tuesday],
+    );
+    const followUpBefore = resBefore.rows[0].payload.follow_up_todo;
+    assert.equal(new Date(followUpBefore.remind_at).toISOString(), `${tuesday}T09:00:00.000Z`);
+  });
+
+  const privs = (await db.query(`
+    select
+      has_function_privilege('anon', 'public.complete_recurring_manual_todo_v1(uuid, date, timestamptz, uuid, boolean, timestamptz)', 'execute') as anon_exec,
+      has_function_privilege('public', 'public.complete_recurring_manual_todo_v1(uuid, date, timestamptz, uuid, boolean, timestamptz)', 'execute') as public_exec,
+      has_function_privilege('authenticated', 'public.complete_recurring_manual_todo_v1(uuid, date, timestamptz, uuid, boolean, timestamptz)', 'execute') as auth_exec
+  `)).rows[0];
+  assert.equal(privs.anon_exec, false);
+  assert.equal(privs.public_exec, false);
+  assert.equal(privs.auth_exec, true);
+});
+
+test('recurring completion safely falls back to Europe/London for invalid timezone', async () => {
+  const { friday, nextFriday } = getFutureUkDstTransitionFixture();
+  await asUser(userA, async () => {
+    const inserted = await db.query(
+      `insert into public.manual_todos (user_id, title, due_date, recurrence, remind_at, reminder_timezone)
+       values ($1, 'Invalid tz task', $2::date, '{"type":"weekly","interval":1}'::jsonb, ($2 || 'T09:00:00Z')::timestamptz, 'Not/A_Zone')
+       returning id`,
+      [userA, friday],
+    );
     const res = await db.query(
-      `select public.complete_recurring_manual_todo_v1($1::uuid, '2026-03-27'::date, '2026-03-27T10:00:00Z'::timestamptz, null::uuid, false, null::timestamptz) as payload`,
-      [inserted.rows[0].id],
+      `select public.complete_recurring_manual_todo_v1($1::uuid, $2::date, ($2 || 'T10:00:00Z')::timestamptz, null::uuid, false, null::timestamptz) as payload`,
+      [inserted.rows[0].id, friday],
     );
     const followUp = res.rows[0].payload.follow_up_todo;
-    assert.equal(followUp.due_date, '2026-04-03');
+    assert.equal(followUp.due_date, nextFriday);
     assert.equal(followUp.reminder_timezone, 'Europe/London');
     assert.equal(followUp.reminder_sent_at, null);
-    assert.equal(new Date(followUp.remind_at).toISOString(), '2026-04-03T08:00:00.000Z');
+    assert.equal(new Date(followUp.remind_at).toISOString(), `${nextFriday}T08:00:00.000Z`);
   });
 });
 

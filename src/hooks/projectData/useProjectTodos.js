@@ -555,8 +555,12 @@ export function useProjectTodos({
                 normalizedRecurrence: effectiveRecurrence,
                 nextRecurringDueDate: op.nextRecurringDueDate || fallbackDate,
                 supportsExtendedFields: supportsExtendedManualTodoFieldsRef.current,
+                supportsReminderFields: supportsReminderManualTodoFieldsRef.current,
                 onSchemaFallback: () => {
                   supportsExtendedManualTodoFieldsRef.current = false;
+                },
+                onReminderSchemaFallback: () => {
+                  supportsReminderManualTodoFieldsRef.current = false;
                 },
                 isCurrent: isQueueActive,
               });
@@ -810,7 +814,14 @@ export function useProjectTodos({
     const queuePatch = { updatedAt: localUpdated.updatedAt };
     if (key === 'title') queuePatch.title = localUpdated.title;
     if (key === 'description') queuePatch.description = localUpdated.description;
-    if (key === 'dueDate') queuePatch.dueDate = localUpdated.dueDate;
+    if (key === 'dueDate') {
+      queuePatch.dueDate = localUpdated.dueDate;
+      if ((localUpdated.remindAt || '') !== (todo.remindAt || '')) {
+        queuePatch.remindAt = localUpdated.remindAt || '';
+        queuePatch.reminderTimezone = localUpdated.remindAt ? (localUpdated.reminderTimezone || '') : '';
+        queuePatch.reminderSentAt = localUpdated.reminderSentAt || '';
+      }
+    }
     if (key === 'owner') queuePatch.owner = localUpdated.owner;
     if (key === 'projectId') { queuePatch.projectId = localUpdated.projectId; queuePatch.kanbanColumnId = null; }
     if (key === 'assigneeUserId') queuePatch.assigneeUserId = localUpdated.assigneeUserId;
@@ -995,8 +1006,12 @@ export function useProjectTodos({
         normalizedRecurrence,
         nextRecurringDueDate,
         supportsExtendedFields: supportsExtendedManualTodoFieldsRef.current,
+        supportsReminderFields: supportsReminderManualTodoFieldsRef.current,
         onSchemaFallback: () => {
           supportsExtendedManualTodoFieldsRef.current = false;
+        },
+        onReminderSchemaFallback: () => {
+          supportsReminderManualTodoFieldsRef.current = false;
         },
         isCurrent,
       });
@@ -1088,11 +1103,15 @@ export function useProjectTodos({
       completedAt: pendingRecord.completedAt || pendingRecord.sourceTodo?.completedAt || null,
       supportsAtomicRpc: supportsAtomicRecurringRpcRef.current,
       supportsExtendedFields: supportsExtendedManualTodoFieldsRef.current,
+      supportsReminderFields: supportsReminderManualTodoFieldsRef.current,
       onMissingAtomicRpc: () => {
         supportsAtomicRecurringRpcRef.current = false;
       },
       onSchemaFallback: () => {
         supportsExtendedManualTodoFieldsRef.current = false;
+      },
+      onReminderSchemaFallback: () => {
+        supportsReminderManualTodoFieldsRef.current = false;
       },
       isCurrent,
     });

@@ -47,13 +47,16 @@ test('TaskReminderBadge renders scheduled, due, and sent states and hides when u
   });
   assert.equal(root.toJSON(), null);
 
-  for (const [todo, expectedClass, expectedText] of [
-    [{ remindAt: '2026-12-20T15:30:00Z', reminderTimezone: 'Europe/London' }, 'task-reminder-badge--scheduled', 'Today 15:30'],
-    [{ remindAt: '2026-12-20T11:45:00Z', reminderTimezone: 'Europe/London' }, 'task-reminder-badge--due', 'Today 11:45 · Due'],
-    [{ remindAt: '2026-12-20T11:00:00Z', reminderSentAt: '2026-12-20T11:01:00Z', reminderTimezone: 'Europe/London' }, 'task-reminder-badge--sent', 'Today 11:00 · Sent'],
+  for (const [todo, expectedClass, expectedText, compact = false] of [
+    [{ remindAt: '2026-12-20T15:30:00Z', reminderTimezone: 'Europe/London' }, 'task-reminder-badge--scheduled', 'Today 15:30', false],
+    [{ remindAt: '2026-12-20T11:45:00Z', reminderTimezone: 'Europe/London' }, 'task-reminder-badge--due', 'Today 11:45 · Due', false],
+    [{ remindAt: '2026-12-20T11:00:00Z', reminderSentAt: '2026-12-20T11:01:00Z', reminderTimezone: 'Europe/London' }, 'task-reminder-badge--sent', 'Today 11:00 · Sent', false],
+    [{ remindAt: '2026-12-20T11:00:00Z', reminderSentAt: '2026-12-20T11:01:00Z', reminderTimezone: 'Europe/London', recurrence: { type: 'weekdays', interval: 1 } }, 'task-reminder-badge--sent', 'Last: Today 11:00 · Sent', false],
+    [{ remindAt: '2026-12-21T09:00:00Z', reminderTimezone: 'Europe/London', recurrence: { type: 'weekdays', interval: 1 } }, 'task-reminder-badge--scheduled', 'Next: Tomorrow 09:00', false],
+    [{ remindAt: '2026-12-21T09:00:00Z', reminderTimezone: 'Europe/London', recurrence: { type: 'weekdays', interval: 1 } }, 'task-reminder-badge--compact', 'Tomorrow 09:00', true],
   ]) {
     await act(async () => {
-      root.update(React.createElement(TaskReminderBadge, { todo, now }));
+      root.update(React.createElement(TaskReminderBadge, { todo, now, compact }));
     });
     const json = root.toJSON();
     assert.ok(json.props.className.includes(expectedClass), `expected ${expectedClass} in ${json.props.className}`);
@@ -207,6 +210,29 @@ test('TodoDetailDialog edits/clears reminders for manual tasks, shows inline ena
   });
   assert.equal(nyUpdates.at(-1).value.reminderTimezone, 'America/New_York');
   assert.equal(nyUpdates.at(-1).value.remindAt, '2026-12-21T14:30:00.000Z');
+
+  // Recurring manual task displays repeating summary note inside Reminder section
+  await render({
+    todo: {
+      ...baseTodo,
+      recurrence: { type: 'weekdays', interval: 1 },
+    },
+    recurrenceLabel: () => 'Weekdays',
+  });
+  const reminderSection = findAll(root.toJSON(), (n) => n.type === 'section' && n.props['aria-label'] === 'Reminder')[0];
+  assert.match(textContent(reminderSection), /Repeats Weekdays at 09:00 · Next:/);
+
+  // Completed recurring task hides the repeating "Next:" summary note
+  await render({
+    todo: {
+      ...baseTodo,
+      status: 'Done',
+      recurrence: { type: 'weekdays', interval: 1 },
+    },
+    recurrenceLabel: () => 'Weekdays',
+  });
+  const doneReminderSection = findAll(root.toJSON(), (n) => n.type === 'section' && n.props['aria-label'] === 'Reminder')[0];
+  assert.doesNotMatch(textContent(doneReminderSection), /Repeats Weekdays/);
 });
 
 test('TodoViewHeaderControls renders 6 focus buttons and shows phone alerts bar only in Reminders view', async () => {
